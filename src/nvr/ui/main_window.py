@@ -1435,13 +1435,41 @@ class WindowHub(RemoteHub):
                     continue
                 stream = self.window.streams.get(camera.id)
                 if stream is None:
-                    return None
-                frame = stream.latest_channel_frame(channel)
+                    stream = self.window.streams.ensure(camera, {"sub"})
+                frame = stream.latest_frame("sub") or stream.latest_frame()
                 if frame is None:
                     return None
-                ok, encoded = cv2.imencode(".jpg", frame)
+                cropped = crop_frame(frame, channel.crop)
+                ok, encoded = cv2.imencode(".jpg", cropped)
                 return encoded.tobytes() if ok else None
         return None
+
+    def archive_items(self, channel_key: str, date_key: str) -> list[dict]:
+        from nvr.archive.timeline import load_day_segments, segments_for_channel
+
+        camera = None
+        channel = None
+        for item in self.window.settings.cameras:
+            for candidate in item.channels():
+                if candidate.key == channel_key:
+                    camera = item
+                    channel = candidate
+        if camera is None or channel is None or not date_key:
+            return []
+        day = datetime.strptime(date_key, "%Y-%m-%d")
+        storage = Path(self.window.settings.recording.storage_path)
+        loaded = load_day_segments(storage, day)
+        split = len(camera.channels()) > 1
+        segments = segments_for_channel(loaded, camera.id, channel.index, split=split)
+        return [
+            {
+                "channel": channel_key,
+                "started_at": segment.started_at.isoformat(timespec="seconds"),
+                "ended_at": segment.ended_at.isoformat(timespec="seconds"),
+                "kind": segment.kind,
+            }
+            for segment in segments
+        ]
 
     def events(self, limit: int = 100) -> list[dict]:
         from nvr.events import event_id, load_events

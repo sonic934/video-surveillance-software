@@ -58,6 +58,9 @@ class RemoteHub:
     def live_jpeg(self, channel_key: str) -> bytes | None:
         return None
 
+    def archive_items(self, channel_key: str, date_key: str) -> list[dict]:
+        return []
+
     def events(self, limit: int = 100) -> list[dict]:
         return []
 
@@ -162,7 +165,7 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
                     )
                     self._json(200, result)
                     return
-                role = self._role()
+                role = self._role(parsed)
                 if role is None:
                     self._json(401, {"error": "Нужен вход"})
                     return
@@ -179,6 +182,21 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
                         self._json(404, {"error": "Нет кадра"})
                         return
                     self._bytes(200, data, "image/jpeg")
+                    return
+                if parsed.path.startswith("/api/live/") and parsed.path.endswith(".mjpg"):
+                    self._require(role, PERM_LIVE)
+                    key = parsed.path[len("/api/live/") : -5]
+                    self._mjpeg(key)
+                    return
+                if parsed.path == "/api/archive":
+                    self._require(role, PERM_ARCHIVE_VIEW)
+                    channel = (query.get("channel") or [""])[0]
+                    date_key = (query.get("date") or [""])[0]
+                    self._json(200, {"items": server.hub.archive_items(channel, date_key)})
+                    return
+                if parsed.path == "/api/archive/play":
+                    self._require(role, PERM_ARCHIVE_VIEW)
+                    self._send_clip(query)
                     return
                 if parsed.path == "/api/events":
                     self._require(role, PERM_ARCHIVE_VIEW)
@@ -213,14 +231,7 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
                     return
                 if parsed.path == "/api/clip":
                     self._require(role, PERM_ARCHIVE_EXPORT)
-                    channel = (query.get("channel") or [""])[0]
-                    start = datetime.fromisoformat((query.get("start") or [""])[0])
-                    end = datetime.fromisoformat((query.get("end") or [""])[0])
-                    with tempfile.TemporaryDirectory() as tmp:
-                        dest = Path(tmp) / "clip.mp4"
-                        server.hub.export_clip(channel, start, end, dest)
-                        data = dest.read_bytes()
-                    self._bytes(200, data, "video/mp4")
+                    self._send_clip(query)
                     return
                 self._json(404, {"error": "Нет такого запроса"})
             except PermissionError as exc:
@@ -229,13 +240,47 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
                 log.exception("Ошибка сервера телефона")
                 self._json(400, {"error": str(exc)})
 
-        def _role(self) -> str | None:
+        def _role(self, parsed) -> str | None:
             header = self.headers.get("Authorization") or ""
             token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            if not token:
+                token = (parse_qs(parsed.query).get("token") or [""])[0]
             session = server.session(token)
             if session is None:
                 return None
             return session[1]
+
+        def _send_clip(self, query: dict) -> None:
+            channel = (query.get("channel") or [""])[0]
+            start = datetime.fromisoformat((query.get("start") or [""])[0])
+            end = datetime.fromisoformat((query.get("end") or [""])[0])
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "clip.mp4"
+                server.hub.export_clip(channel, start, end, dest)
+                data = dest.read_bytes()
+            self._bytes(200, data, "video/mp4")
+
+        def _mjpeg(self, channel_key: str) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                while True:
+                    data = server.hub.live_jpeg(channel_key)
+                    if data:
+                        header = (
+                            b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + str(len(data)).encode("ascii")
+                            + b"\r\n\r\n"
+                        )
+                        self.wfile.write(header)
+                        self.wfile.write(data)
+                        self.wfile.write(b"\r\n")
+                        self.wfile.flush()
+                    time.sleep(0.12)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
         def _require(self, role: str, permission: str) -> None:
             if not role_allows(role, permission):
