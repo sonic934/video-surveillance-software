@@ -23,9 +23,22 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONPATH: src
         run: pytest -q
-      - name: Build EXE
+      - name: Build onedir
         run: pyinstaller --noconfirm --clean nvr.spec
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          echo "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path "src\nvr\__init__.py" -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
+          & $env:ISCC "/DMyAppVersion=$version" "installer\OnvifNvr.iss"
+          if (-not (Test-Path "dist\OnvifNvr-Setup-$version.exe")) { throw "installer missing" }
       - uses: actions/upload-artifact@v4
         with:
           name: OnvifNvr-windows
-          path: dist/OnvifNvr.exe
+          path: dist/OnvifNvr-Setup-*.exe

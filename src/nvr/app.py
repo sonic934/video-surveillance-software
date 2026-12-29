@@ -29,6 +29,12 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging()
     log.info("Старт pid=%s frozen=%s exe=%s", os.getpid(), getattr(sys, "frozen", False), sys.executable)
     try:
+        from nvr.update import cleanup_replaced_executable
+
+        cleanup_replaced_executable()
+    except Exception:
+        log.exception("Не удалось убрать файл предыдущей версии")
+    try:
         return _run(argv)
     except Exception:
         log.exception("Сбой запуска")

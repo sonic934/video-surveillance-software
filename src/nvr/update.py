@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,14 +17,15 @@ from pathlib import Path
 import requests
 
 from nvr import __version__
+from nvr.paths import app_data_dir
 
 log = logging.getLogger(__name__)
 
 # Публичный репозиторий релизов. Токен не используется.
 GITHUB_OWNER = "sonic934"
 GITHUB_REPO = "video-surveillance-software"
-ASSET_NAME = "OnvifNvr.exe"
-SHA_ASSET_NAMES = ("OnvifNvr.exe.sha256", "OnvifNvr.exe.sha256.txt")
+SETUP_NAME_RE = re.compile(r"^OnvifNvr-Setup-\d+\.\d+\.\d+\.exe$", re.IGNORECASE)
+INSTALL_ARGS = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
 
 _API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
 _SEMVER = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)")
@@ -37,6 +39,7 @@ class ReleaseInfo:
     exe_url: str
     sha256_url: str = ""
     html_url: str = ""
+    asset_name: str = ""
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -63,6 +66,10 @@ def _headers() -> dict[str, str]:
 
 
 def latest_release_url(owner: str = GITHUB_OWNER, repo: str = GITHUB_REPO) -> str:
+    override = os.environ.get("ONVIFNVR_RELEASES_URL", "").strip()
+    if override:
+        log.info("Обновление: адрес списка релизов задан через ONVIFNVR_RELEASES_URL")
+        return override
     return _API.format(owner=owner, repo=repo)
 
 
@@ -72,15 +79,23 @@ def parse_release(payload: dict) -> ReleaseInfo:
     assets = payload.get("assets") or []
     exe_url = ""
     sha_url = ""
+    asset_name = ""
+    expected_setup = f"OnvifNvr-Setup-{version or tag}.exe"
+    sha_by_name: dict[str, str] = {}
     for asset in assets:
         name = str(asset.get("name") or "")
         url = str(asset.get("browser_download_url") or "")
-        if name == ASSET_NAME:
+        if name.lower().endswith(".sha256"):
+            sha_by_name[name] = url
+        if name == expected_setup or (not exe_url and SETUP_NAME_RE.match(name)):
             exe_url = url
-        elif name in SHA_ASSET_NAMES or name.endswith(".sha256"):
-            sha_url = url
+            asset_name = name
+    if asset_name:
+        sha_url = sha_by_name.get(f"{asset_name}.sha256", "")
     if not exe_url:
-        raise ValueError("В релизе нет файла OnvifNvr.exe")
+        raise ValueError("В релизе нет установщика OnvifNvr-Setup")
+    if not sha_url:
+        raise ValueError("В релизе нет SHA-256 установщика")
     return ReleaseInfo(
         version=version or tag,
         tag=tag,
@@ -88,6 +103,7 @@ def parse_release(payload: dict) -> ReleaseInfo:
         exe_url=exe_url,
         sha256_url=sha_url,
         html_url=str(payload.get("html_url") or ""),
+        asset_name=asset_name,
     )
 
 
@@ -122,6 +138,41 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def update_staging_path(asset_name: str = "OnvifNvr-Setup.exe") -> Path:
+    """Куда класть скачанный установщик. Каталог данных пользователя, путь может быть с кириллицей."""
+    folder = app_data_dir() / "updates"
+    folder.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(asset_name).name or "OnvifNvr-Setup.exe"
+    dest = folder / safe_name
+    meipass = getattr(sys, "_MEIPASS", "")
+    log.info(
+        "Обновление: staging=%s executable=%s meipass=%s temp=%s",
+        dest,
+        sys.executable,
+        meipass or "-",
+        tempfile.gettempdir(),
+    )
+    if meipass:
+        try:
+            dest.resolve().relative_to(Path(meipass).resolve())
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError("Загрузка обновления попала во временную папку распаковки")
+    return dest
+
+
+def clear_mark_of_the_web(path: Path) -> None:
+    """Снимает Zone.Identifier, иначе Windows может не запустить скачанный exe."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    stream = f"{path}:Zone.Identifier"
+    removed = bool(ctypes.windll.kernel32.DeleteFileW(stream))
+    log.info("Обновление: Mark-of-the-Web для %s: %s", path, "снят" if removed else "не найден")
+
+
 def download_file(
     url: str,
     dest: Path,
@@ -129,6 +180,7 @@ def download_file(
     timeout: float = 30.0,
 ) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    log.info("Обновление: загрузка %s -> %s", url, dest)
     with requests.get(url, headers=_headers(), stream=True, timeout=timeout) as response:
         response.raise_for_status()
         total = int(response.headers.get("Content-Length") or 0)
@@ -141,65 +193,93 @@ def download_file(
                 done += len(chunk)
                 if progress:
                     progress(done, total)
+    log.info("Обновление: загружено %s байт в %s", dest.stat().st_size if dest.exists() else 0, dest)
+    clear_mark_of_the_web(dest)
 
 
 def verify_download(path: Path, sha_url: str) -> None:
     if not sha_url:
-        return
+        raise ValueError("Нет адреса файла SHA-256")
     response = requests.get(sha_url, headers=_headers(), timeout=15)
     response.raise_for_status()
     expected = parse_sha256_text(response.text)
     actual = file_sha256(path)
+    log.info("Обновление: SHA-256 файла %s, ожидалось %s", actual, expected)
     if actual != expected:
         raise ValueError("Контрольная сумма загруженного файла не совпала")
 
 
 def current_executable() -> Path:
-    return Path(sys.executable).resolve()
+    """Путь к запущенному exe. Для onefile это сам OnvifNvr.exe, не каталог _MEI."""
+    exe = Path(sys.executable).resolve()
+    meipass = getattr(sys, "_MEIPASS", "")
+    log.info("Обновление: текущий exe=%s meipass=%s pid=%s ppid=%s", exe, meipass or "-", os.getpid(), os.getppid())
+    if meipass:
+        try:
+            exe.relative_to(Path(meipass).resolve())
+        except ValueError:
+            return exe
+        log.warning("sys.executable указывает внутрь _MEIPASS, беру argv0")
+        argv0 = Path(sys.argv[0]).resolve()
+        if argv0.exists():
+            return argv0
+    return exe
 
 
-def write_replace_script(target: Path, new_file: Path, pid: int, script_path: Path) -> Path:
-    """Команда ждёт выхода процесса, подменяет exe и запускает новую версию."""
-    target_s = str(target)
-    new_s = str(new_file)
-    script = "\r\n".join(
-        [
-            "@echo off",
-            "setlocal",
-            f'set "TARGET={target_s}"',
-            f'set "NEW={new_s}"',
-            f"set \"PID={int(pid)}\"",
-            ":wait",
-            'tasklist /FI "PID eq %PID%" | find "%PID%" >nul',
-            "if not errorlevel 1 (",
-            "  timeout /t 1 /nobreak >nul",
-            "  goto wait",
-            ")",
-            'move /y "%NEW%" "%TARGET%" >nul',
-            'start "" "%TARGET%"',
-            'del "%~f0"',
-            "",
-        ]
-    )
-    script_path.write_text(script, encoding="utf-8")
-    return script_path
+def installer_command(setup_path: Path, log_path: Path | None = None) -> list[str]:
+    command = [str(setup_path), *INSTALL_ARGS]
+    if log_path is not None:
+        command.append(f"/LOG={log_path}")
+    return command
 
 
-def launch_replacer(new_file: Path, target: Path | None = None) -> Path:
-    target = target or current_executable()
-    script = Path(tempfile.gettempdir()) / f"onvifnvr-update-{os.getpid()}.cmd"
-    write_replace_script(target, new_file, os.getpid(), script)
-    from nvr.winproc import hidden_kwargs
+def launch_installer(setup_path: Path) -> list[str]:
+    """Запускает скачанный установщик тихо. Он сам закроет программу и откроет новую версию."""
+    setup_path = Path(setup_path)
+    log.info("Обновление: установщик %s", setup_path)
+    if not setup_path.is_file() or setup_path.stat().st_size <= 0:
+        raise FileNotFoundError(f"Нет скачанного установщика: {setup_path}")
+    clear_mark_of_the_web(setup_path)
+    log_path = app_data_dir() / "logs" / "setup-update.log"
+    command = installer_command(setup_path, log_path)
+    log.info("Обновление: запуск %s", " ".join(command))
+    kwargs: dict = {
+        "cwd": str(setup_path.parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if sys.platform == "win32":
+        from nvr.winproc import hidden_kwargs
 
-    subprocess.Popen(
-        ["cmd.exe", "/c", str(script)],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-        **hidden_kwargs(),
-    )
-    return script
+        kwargs.update(hidden_kwargs())
+    subprocess.Popen(command, **kwargs)
+    log.info("Обновление: установщик запущен, журнал установки %s", log_path)
+    return command
+
+
+def cleanup_replaced_executable() -> None:
+    """Удаляет OnvifNvr.exe.old, оставшийся после обновления."""
+    if not getattr(sys, "frozen", False):
+        return
+    target = Path(sys.executable)
+    candidates = [target.with_name(target.name + ".old"), *target.parent.glob(target.name + ".*.old")]
+    for old in candidates:
+        if not old.exists() or old == target:
+            continue
+        removed = False
+        for attempt in range(12):
+            try:
+                old.unlink()
+                log.info("Обновление: удалён файл предыдущей версии %s", old)
+                removed = True
+                break
+            except OSError as exc:
+                log.info("Обновление: %s пока занят (%s), попытка %s", old, exc, attempt + 1)
+                time.sleep(0.25)
+        if not removed:
+            log.warning("Обновление: файл предыдущей версии оставлен: %s", old)
 
 
 def can_self_update() -> bool:

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Windows onefile build. Keep only Qt Widgets, one ffmpeg, and runtime libs."""
+"""Windows onedir build. Files stay on disk; the installer packs this folder."""
 
 import shutil
 from pathlib import Path
@@ -224,10 +224,8 @@ _UPX_EXCLUDE = [
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="OnvifNvr",
     debug=False,
     bootloader_ignore_signals=False,
@@ -237,4 +235,15 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     icon=str(root / "resources" / "onvifnvr.ico"),
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=_UPX_EXCLUDE,
+    name="OnvifNvr",
 )

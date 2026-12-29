@@ -25,19 +25,32 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONPATH: src
         run: pytest -q
-      - name: Build onefile EXE
+      - name: Build onedir
         run: pyinstaller --noconfirm --clean nvr.spec
-      - name: Checksums
+      - name: Install Inno Setup
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist\OnvifNvr.exe")) { throw "dist\OnvifNvr.exe missing" }
-          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist\OnvifNvr.exe").Hash.ToLower()
-          Set-Content -Path "dist\OnvifNvr.exe.sha256" -Value "$hash  OnvifNvr.exe" -Encoding ascii
+          choco install innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          echo "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          if (-not (Test-Path "dist\OnvifNvr\OnvifNvr.exe")) { throw "dist\OnvifNvr\OnvifNvr.exe missing" }
+          & $env:ISCC "/DMyAppVersion=$version" "installer\OnvifNvr.iss"
+          $setup = "dist\OnvifNvr-Setup-$version.exe"
+          if (-not (Test-Path $setup)) { throw "$setup missing" }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLower()
+          Set-Content -Path "$setup.sha256" -Value "$hash  OnvifNvr-Setup-$version.exe" -Encoding ascii
+          Compress-Archive -Path "dist\OnvifNvr\*" -DestinationPath "dist\OnvifNvr-portable-$version.zip" -Force
           Write-Host "SHA256=$hash"
-          Write-Host "BYTES=$((Get-Item 'dist\OnvifNvr.exe').Length)"
+          Write-Host "BYTES=$((Get-Item $setup).Length)"
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" "dist\OnvifNvr.exe" "dist\OnvifNvr.exe.sha256" --title "${{ github.ref_name }}" --generate-notes
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          gh release create "${{ github.ref_name }}" "dist\OnvifNvr-Setup-$version.exe" "dist\OnvifNvr-Setup-$version.exe.sha256" "dist\OnvifNvr-portable-$version.zip" --title "${{ github.ref_name }}" --generate-notes

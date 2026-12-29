@@ -21,10 +21,11 @@ from nvr import __version__
 from nvr.update import (
     ReleaseInfo,
     can_self_update,
+    launch_installer,
     download_file,
     fetch_latest_release,
     is_newer,
-    launch_replacer,
+    update_staging_path,
     verify_download,
 )
 
@@ -96,10 +97,11 @@ def offer_update(parent: QWidget, release: ReleaseInfo) -> bool:
         QMessageBox.information(
             parent,
             "Обновление",
-            "Автоустановка доступна в готовом OnvifNvr.exe. Сейчас запущена версия из исходников.",
+            "Автоустановка доступна в установленной программе. Сейчас запущена версия из исходников.",
         )
         return False
-    dest = Path(tempfile_dir()) / "OnvifNvr-update.exe"
+    dest = update_staging_path(release.asset_name or "OnvifNvr-Setup.exe")
+    log.info("Обновление: версия %s, загрузка в %s", release.version, dest)
     progress = QProgressDialog("Загрузка обновления…", "Отмена", 0, 100, parent)
     progress.setWindowTitle("Обновление")
     progress.setMinimumDuration(0)
@@ -116,11 +118,13 @@ def offer_update(parent: QWidget, release: ReleaseInfo) -> bool:
     def on_ok(path: str) -> None:
         progress.close()
         try:
-            launch_replacer(Path(path))
+            launch_installer(Path(path))
         except Exception as exc:
-            QMessageBox.warning(parent, "Обновление", f"Не удалось запустить установку: {exc}")
+            log.exception("Не удалось установить обновление")
+            QMessageBox.warning(parent, "Обновление", f"Не удалось установить обновление: {exc}")
             return
-        QMessageBox.information(parent, "Обновление", "Программа закроется и запустится снова уже в новой версии.")
+        log.info("Установщик обновления запущен, программа закрывается")
+        QMessageBox.information(parent, "Обновление", "Программа закроется, установщик обновит её и запустит снова.")
         parent.window().close()
 
     def on_fail(message: str) -> None:
@@ -134,9 +138,3 @@ def offer_update(parent: QWidget, release: ReleaseInfo) -> bool:
     worker.start()
     progress.exec()
     return True
-
-
-def tempfile_dir() -> str:
-    import tempfile
-
-    return tempfile.gettempdir()
