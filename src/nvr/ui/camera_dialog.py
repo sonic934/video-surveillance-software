@@ -6,17 +6,18 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from nvr.models import (
@@ -38,9 +39,13 @@ class CameraDialog(QDialog):
     def __init__(self, camera: Camera | None = None, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Камера")
-        self.resize(640, 760)
         self.camera = camera or Camera()
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        body = QWidget()
+        layout = QVBoxLayout(body)
         form = QFormLayout()
         self.name = QLineEdit(self.camera.name)
         self.host = QLineEdit(self.camera.host)
@@ -124,13 +129,18 @@ class CameraDialog(QDialog):
         self.split.currentIndexChanged.connect(self._toggle_crops)
         self.record_layout.currentIndexChanged.connect(self._toggle_channel_records)
         self._toggle_crops()
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText(S.SAVE)
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(S.CANCEL)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
+        screen = self.screen()
+        available = screen.availableGeometry().height() if screen is not None else 720
+        self.resize(640, max(420, min(720, available - 48)))
 
     def _toggle_crops(self) -> None:
         custom = self.split.currentData() == SPLIT_CUSTOM

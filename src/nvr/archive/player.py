@@ -127,7 +127,7 @@ class ArchivePlayer:
         try:
             import av
 
-            container = av.open(str(segment.path), mode="r")
+            container = av.open(str(segment.path), mode="r", timeout=(2.0, 2.0))
             stream = next((item for item in container.streams if item.type == "video"), None)
             if stream is None:
                 container.close()
@@ -176,10 +176,14 @@ class ArchivePlayer:
         if self._decoder is None or self.segment is None:
             return self.last_frame
         try:
+            skipped = 0
             for frame in self._decoder:
                 seconds = _frame_seconds(frame, self.stream)
                 if self._seek_until is not None and seconds is not None and seconds + 0.04 < self._seek_until:
-                    continue
+                    skipped += 1
+                    # Нельзя бесконечно декодировать на потоке интерфейса, если метка времени не догоняет цель.
+                    if skipped < 2500:
+                        continue
                 self._seek_until = None
                 image = frame.to_ndarray(format="bgr24")
                 if seconds is not None:

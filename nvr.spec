@@ -230,6 +230,50 @@ _UPX_EXCLUDE = [
     "qicns.dll",
 ]
 
+def _windows_version_file() -> str | None:
+    """Файл версии для свойств OnvifNvr.exe. Собирается только на Windows."""
+    import re
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    text = (root / "src" / "nvr" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'__version__ = "([^"]+)"', text)
+    version = match.group(1) if match else "0.0.0"
+    parts = [int(item) for item in version.split(".")]
+    while len(parts) < 4:
+        parts.append(0)
+    dest = root / "build" / "file_version_info.txt"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        "\n".join(
+            [
+                "VSVersionInfo(",
+                "  ffi=FixedFileInfo(",
+                f"    filevers=({parts[0]}, {parts[1]}, {parts[2]}, {parts[3]}),",
+                f"    prodvers=({parts[0]}, {parts[1]}, {parts[2]}, {parts[3]}),",
+                "    mask=0x3F, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)",
+                "  ),",
+                "  kids=[",
+                "    StringFileInfo([StringTable('040904B0', [",
+                "      StringStruct('CompanyName', 'OnvifNvr'),",
+                "      StringStruct('FileDescription', 'Видеонаблюдение ONVIF'),",
+                f"      StringStruct('FileVersion', '{version}'),",
+                "      StringStruct('InternalName', 'OnvifNvr'),",
+                "      StringStruct('OriginalFilename', 'OnvifNvr.exe'),",
+                "      StringStruct('ProductName', 'Видеонаблюдение ONVIF'),",
+                f"      StringStruct('ProductVersion', '{version}')])]),",
+                "    VarFileInfo([VarStruct('Translation', [1033, 1200])])",
+                "  ]",
+                ")",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return str(dest)
+
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -244,6 +288,7 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     icon=str(root / "resources" / "onvifnvr.ico"),
+    version=_windows_version_file(),
 )
 
 coll = COLLECT(

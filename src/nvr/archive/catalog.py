@@ -104,7 +104,7 @@ def probe_media_seconds(path: Path) -> float | None:
     try:
         import av
 
-        with av.open(str(path), mode="r") as container:
+        with av.open(str(path), mode="r", timeout=(2.0, 2.0)) as container:
             stream = next((item for item in container.streams if item.type == "video"), None)
             if stream is not None and stream.duration and stream.time_base:
                 seconds = float(stream.duration * stream.time_base)

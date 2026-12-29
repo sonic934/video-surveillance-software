@@ -69,6 +69,44 @@ def test_timestamp_overlay_off_by_default(qapp):
     assert settings.show_tile_timestamp is False
 
 
+def test_timeline_seek_waits_until_mouse_release(qapp):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from nvr.ui.playback_widget import TimelineWidget
+
+    timeline = TimelineWidget()
+    timeline.resize(800, 160)
+    timeline.show()
+    qapp.processEvents()
+    seen: list[object] = []
+    timeline.seekRequested.connect(seen.append)
+    QTest.mousePress(timeline, Qt.MouseButton.LeftButton, pos=QPoint(300, 40))
+    QTest.mouseMove(timeline, QPoint(420, 40))
+    qapp.processEvents()
+    assert seen == []
+    QTest.mouseRelease(timeline, Qt.MouseButton.LeftButton, pos=QPoint(420, 40))
+    qapp.processEvents()
+    assert len(seen) == 1
+    timeline.close()
+
+
+def test_camera_dialog_keeps_save_button_reachable(qapp):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from nvr.ui.camera_dialog import CameraDialog
+
+    dialog = CameraDialog()
+    dialog.resize(640, 420)
+    dialog.show()
+    qapp.processEvents()
+    buttons = dialog.findChild(QDialogButtonBox)
+    assert buttons is not None
+    assert buttons.isVisible()
+    assert buttons.geometry().bottom() <= dialog.height()
+    dialog.close()
+
+
 def test_main_window_tabs_russian(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     settings = AppSettings()

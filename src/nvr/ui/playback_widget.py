@@ -396,7 +396,7 @@ class TimelineWidget(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_x = int(event.position().x())
-            self._seek_at(self._drag_x)
+            self._preview_at(self._drag_x)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._drag_x is None:
@@ -412,12 +412,17 @@ class TimelineWidget(QWidget):
             self.update()
             return
         self._drag_x = x
-        self._seek_at(x)
+        self._preview_at(x)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._drag_x is not None and event.button() == Qt.MouseButton.LeftButton:
             self._seek_at(int(event.position().x()))
         self._drag_x = None
+
+    def _preview_at(self, x: int) -> None:
+        hour = self._hour_at(x)
+        self.playhead = self.day + timedelta(hours=hour)
+        self.update()
 
     def _seek_at(self, x: int) -> None:
         hour = self._hour_at(x)
