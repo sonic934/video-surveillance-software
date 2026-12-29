@@ -11,7 +11,10 @@ root = Path(SPECPATH)
 
 # Demo stills stay in the source tree for tests. The shipped package starts
 # with an empty camera list and does not include demo media.
-datas = [(str(root / "src" / "nvr" / "ui" / "icons"), "nvr/ui/icons")]
+datas = [
+    (str(root / "src" / "nvr" / "ui" / "icons"), "nvr/ui/icons"),
+    (str(root / "resources" / "onvifnvr.ico"), "."),
+]
 binaries = []
 hiddenimports = [
     "nvr",

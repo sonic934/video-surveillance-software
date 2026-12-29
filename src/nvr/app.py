@@ -23,6 +23,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__app_name__)
     parser.add_argument("--demo", action="store_true", help="Демо-камеры без реального ONVIF")
     parser.add_argument("--config", type=str, default="", help="Путь к файлу настроек")
+    parser.add_argument("--tray", action="store_true", help="Запуск сразу в области уведомлений")
     return parser.parse_args(argv)
 
 
@@ -53,10 +54,12 @@ def _run(argv: list[str] | None) -> int:
 
     from PySide6.QtWidgets import QApplication
 
+    from nvr.autostart import sync_from_settings
     from nvr.config import load_settings, save_settings
     from nvr.demo import demo_cameras
     from nvr.ui.main_window import MainWindow
     from nvr.ui.theme import install_calendar_arrows, stylesheet
+    from nvr.ui.tray import app_icon
 
     log.info("Настройки и интерфейс загружаются")
     config_path = Path(args.config) if args.config else None
@@ -81,16 +84,28 @@ def _run(argv: list[str] | None) -> int:
         Path(runtime.recording.storage_path).mkdir(parents=True, exist_ok=True)
         Path(runtime.snapshot_path).mkdir(parents=True, exist_ok=True)
 
+    if not args.demo:
+        sync_from_settings(settings.autostart)
+
     app = QApplication(sys.argv if argv is None else [sys.argv[0], *argv])
     app.setApplicationName(__app_name__)
+    icon = app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
     app.setStyleSheet(stylesheet())
     install_calendar_arrows(app)
     window = MainWindow(runtime, demo=args.demo)
-    window.show()
-    window.raise_()
-    window.activateWindow()
-    log.info("Главное окно показано")
-    window.start_runtime()
+    window.start_in_tray = bool(args.tray)
+    if args.tray and window._tray_ready():
+        window.start_runtime()
+        window.hide_to_tray()
+        log.info("Запуск в области уведомлений")
+    else:
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        log.info("Главное окно показано")
+        window.start_runtime()
     window.schedule_startup_update_check()
     if not args.demo:
         save_settings(settings, config_path)

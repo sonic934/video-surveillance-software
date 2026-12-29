@@ -57,3 +57,8 @@ CONNECT_FAIL = "Не удалось подключиться к камере"
 PTZ_UNSUPPORTED = "Эта камера не поддерживает PTZ"
 ARCHIVE_EMPTY = "Записей нет"
 SETTINGS_SAVED = "Настройки сохранены"
+
+TRAY_OPEN = "Открыть"
+TRAY_RECORD_ON = "Остановить запись"
+TRAY_RECORD_OFF = "Включить запись"
+TRAY_QUIT = "Выход"
