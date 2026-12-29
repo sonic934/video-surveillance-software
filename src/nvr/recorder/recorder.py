@@ -31,6 +31,8 @@ from nvr.recorder.ffmpeg import (
     build_channel_record_command,
     build_record_command,
     find_ffmpeg,
+    rejected_rtsp_option,
+    remember_rejected_rtsp_option,
     select_encode_ffmpeg,
 )
 from nvr.recorder.motion import MotionDetector
@@ -132,6 +134,8 @@ class RecordJob:
         self.encode_ffmpeg = ""
         self.objects: ObjectDetector | None = None
         self._detect_at: dict[str, float] = {}
+        self._ffmpeg_exe = ""
+        self._option_error = ""
         self._ensure_detectors()
 
     def _ensure_detectors(self) -> None:
@@ -207,6 +211,8 @@ class RecordJob:
                 self.last_error = str(exc)
                 log.error("%s", exc)
                 return
+            self._ffmpeg_exe = ffmpeg
+            self._option_error = ""
             directory = self.output_dir()
             ext = "mp4" if self.settings.container == "mp4" else "mkv"
             if self.target.channel_index is None:
@@ -292,24 +298,33 @@ class RecordJob:
         with self._lock:
             proc = self.process
         if proc and proc.poll() is not None:
+            thread = self._stderr_thread
+            if thread is not None:
+                thread.join(timeout=1.0)
             err = self.last_error or f"FFmpeg завершился с кодом {proc.returncode}"
             ran_for = time.time() - self._started_at if self._started_at else 0.0
-            if ran_for < 15:
+            rejected = remember_rejected_rtsp_option(self._ffmpeg_exe, self._option_error or err)
+            if rejected:
+                self._backoff = 8.0
+                retry_in = 0.2
+            elif ran_for < 15:
                 self._backoff = min(60.0, max(8.0, self._backoff * 2))
+                retry_in = self._backoff
             else:
                 self._backoff = 8.0
+                retry_in = self._backoff
             log.warning(
-                "Запись %s остановилась через %.1f с, повтор через %.0f с: %s",
+                "Запись %s остановилась через %.1f с, повтор через %.1f с: %s",
                 self.target.name,
                 ran_for,
-                self._backoff,
+                retry_in,
                 err,
             )
             with self._lock:
                 self.process = None
                 self.recording = False
-                self._retry_after = time.time() + self._backoff
-            if self.target.encode and self.encoder != "libx264" and ran_for < 8:
+                self._retry_after = time.time() + retry_in
+            if not rejected and self.target.encode and self.encoder != "libx264" and ran_for < 8:
                 log.warning("Аппаратный кодировщик %s не удержал запись, дальше libx264", self.encoder)
                 from nvr.recorder import ffmpeg as ffmpeg_mod
 
@@ -382,6 +397,8 @@ class RecordJob:
                 line = raw.decode("utf-8", errors="replace").strip()
                 if line:
                     self.last_error = line[-500:]
+                    if rejected_rtsp_option(line):
+                        self._option_error = line
                     log.warning("FFmpeg %s: %s", self.target.name, line)
         except Exception:
             log.debug("Чтение stderr FFmpeg %s прервано", self.target.name, exc_info=True)

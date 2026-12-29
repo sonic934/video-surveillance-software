@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from nvr.models import CropRect
 from nvr.winproc import hidden_kwargs
 
 log = logging.getLogger(__name__)
+
+_OPTION_LINE = re.compile(r"^\s+-([A-Za-z0-9_]+)\b")
+_REJECTED_OPTION = re.compile(
+    r"(?:Option\s+(\S+)\s+not found|Unrecognized option '([^']+)')",
+    re.IGNORECASE,
+)
+_PROBE_LOCK = threading.Lock()
+_RTSP_OPTIONS: dict[str, frozenset[str]] = {}
+_REJECTED_OPTIONS: dict[str, set[str]] = {}
+_VERSION_LOGGED: set[str] = set()
 
 
 def find_ffmpeg() -> str:
@@ -45,6 +57,100 @@ def _bundled_ffmpeg() -> str | None:
             if path.exists():
                 return str(path)
     return None
+
+
+def log_ffmpeg_version(ffmpeg: str) -> None:
+    """Пишет версию ffmpeg один раз: по журналу видно, какой бинарник пишет архив."""
+    if ffmpeg in _VERSION_LOGGED:
+        return
+    _VERSION_LOGGED.add(ffmpeg)
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=8,
+            check=False,
+            **hidden_kwargs(),
+        )
+        text = (result.stdout or b"").decode("utf-8", errors="replace").splitlines()
+        first = text[0].strip() if text else "версия неизвестна"
+    except Exception:
+        first = "версия неизвестна"
+    log.info("FFmpeg: %s (%s)", first, ffmpeg)
+
+
+def rtsp_demuxer_options(ffmpeg: str) -> frozenset[str]:
+    """Имена опций RTSP-демультиплексора у конкретного ffmpeg. Результат кэшируется."""
+    cached = _RTSP_OPTIONS.get(ffmpeg)
+    if cached is not None:
+        return cached
+    with _PROBE_LOCK:
+        cached = _RTSP_OPTIONS.get(ffmpeg)
+        if cached is not None:
+            return cached
+        names: set[str] = set()
+        try:
+            result = subprocess.run(
+                [ffmpeg, "-hide_banner", "-h", "demuxer=rtsp"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=8,
+                check=False,
+                **hidden_kwargs(),
+            )
+            text = (result.stdout or b"").decode("utf-8", errors="replace")
+            text += "\n" + (result.stderr or b"").decode("utf-8", errors="replace")
+            for line in text.splitlines():
+                match = _OPTION_LINE.match(line)
+                if match:
+                    names.add(match.group(1))
+        except Exception:
+            log.warning("Не удалось прочитать опции RTSP у %s", ffmpeg, exc_info=True)
+        found = frozenset(names)
+        _RTSP_OPTIONS[ffmpeg] = found
+        return found
+
+
+def rejected_rtsp_option(text: str) -> str | None:
+    """Имя опции из сообщения ffmpeg «Option … not found» или «Unrecognized option»."""
+    match = _REJECTED_OPTION.search(text or "")
+    if not match:
+        return None
+    name = match.group(1) or match.group(2) or ""
+    return name.lstrip("-") or None
+
+
+def remember_rejected_rtsp_option(ffmpeg: str, text: str) -> str | None:
+    name = rejected_rtsp_option(text)
+    if not name:
+        return None
+    with _PROBE_LOCK:
+        _REJECTED_OPTIONS.setdefault(ffmpeg, set()).add(name)
+    log.warning("FFmpeg %s не принимает опцию %s, дальше без неё", ffmpeg, name)
+    return name
+
+
+def rtsp_input_args(ffmpeg: str, timeout_us: int = 5_000_000) -> list[str]:
+    """Опции входа RTSP, которые принимает этот ffmpeg.
+
+    У разных сборок таймаут называется timeout или stimeout. rw_timeout к
+    RTSP-демультиплексору не относится: часть сборок отвечает «Option not found»
+    и запись даже не начинается.
+    """
+    log_ffmpeg_version(ffmpeg)
+    supported = rtsp_demuxer_options(ffmpeg)
+    rejected = _REJECTED_OPTIONS.get(ffmpeg, set())
+    args = ["-rtsp_transport", "tcp"]
+    timeout = str(max(1, int(timeout_us)))
+    if "timeout" in supported and "timeout" not in rejected:
+        args += ["-timeout", timeout]
+    elif "stimeout" in supported and "stimeout" not in rejected:
+        args += ["-stimeout", timeout]
+    elif not supported and "timeout" not in rejected:
+        # Справка не прочиталась: у текущей сборки установщика таймаут называется timeout.
+        args += ["-timeout", timeout]
+    return args
 
 
 def probe_ok() -> bool:
@@ -182,8 +288,9 @@ def build_record_command(
         "error",
     ]
     if str(rtsp_url).lower().startswith("rtsp://"):
-        # У RTSP-демультиплексора ffmpeg таймаут задаётся опцией timeout, не rw_timeout.
-        command += ["-rtsp_transport", "tcp", "-timeout", "5000000", "-rw_timeout", "5000000"]
+        command += rtsp_input_args(ffmpeg)
+        # Камеры иногда отдают пакеты без PTS, и muxer останавливает запись.
+        command += ["-fflags", "+genpts"]
     elif not str(rtsp_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
     command += [
@@ -242,7 +349,8 @@ def build_channel_record_command(
         "error",
     ]
     if str(source_url).lower().startswith("rtsp://"):
-        command += ["-rtsp_transport", "tcp", "-timeout", "5000000", "-rw_timeout", "5000000"]
+        command += rtsp_input_args(ffmpeg)
+        command += ["-fflags", "+genpts"]
     elif not str(source_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
     command += [

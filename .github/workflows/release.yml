@@ -30,6 +30,11 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1
       - name: Build onedir
         run: pyinstaller --noconfirm --clean nvr.spec
+      - name: Packaged ffmpeg accepts recording options
+        env:
+          PYTHONPATH: src
+          NVR_FFMPEG: dist\OnvifNvr\_internal\ffmpeg.exe
+        run: pytest -q tests/test_ffmpeg_rtsp_options.py
       - name: Install Inno Setup
         shell: pwsh
         run: |

@@ -52,9 +52,10 @@ def _wait_recording(service: RecorderService, keys: list[str], timeout: float = 
 
 
 def test_rtsp_record_commands_use_demuxer_timeout():
-    whole = build_record_command("ffmpeg", "rtsp://cam/stream", "out_%Y%m%d_%H%M%S.mkv", 600, "mkv")
+    ffmpeg = find_ffmpeg()
+    whole = build_record_command(ffmpeg, "rtsp://cam/stream", "out_%Y%m%d_%H%M%S.mkv", 600, "mkv")
     channel = build_channel_record_command(
-        "ffmpeg",
+        ffmpeg,
         "rtsp://cam/stream",
         "out_ch0_%Y%m%d_%H%M%S.mkv",
         600,
@@ -62,8 +63,9 @@ def test_rtsp_record_commands_use_demuxer_timeout():
         "libx264",
         "mkv",
     )
-    assert "-timeout" in whole and "-timeout" in channel
-    assert whole[whole.index("-timeout") + 1] == "5000000"
+    assert "-rw_timeout" not in whole and "-rw_timeout" not in channel
+    assert "-timeout" in whole or "-stimeout" in whole
+    assert "-timeout" in channel or "-stimeout" in channel
 
 
 def test_cleanup_keeps_fresh_empty_recording_folder(tmp_path):
