@@ -86,9 +86,22 @@ class SettingsPage(QWidget):
         self.container.addItem("MP4", "mp4")
         record_box = QGroupBox("Запись")
         record_form = QFormLayout(record_box)
+        self.stall = QSpinBox()
+        self.stall.setRange(8, 180)
+        self.stall.setSuffix(" с")
+        self.stall_alert = QSpinBox()
+        self.stall_alert.setRange(10, 600)
+        self.stall_alert.setSuffix(" с")
+        self.prevent_sleep = QCheckBox("Не давать Windows уснуть, пока идёт запись")
+        self.btn_gap_report = QPushButton("Отчёт о пропусках записи")
+        self.btn_gap_report.clicked.connect(self._show_gap_report)
         record_form.addRow("Режим записи", self.mode)
         record_form.addRow("Длина сегмента", self.segment)
         record_form.addRow("Контейнер", self.container)
+        record_form.addRow("Считать запись зависшей через", self.stall)
+        record_form.addRow("Сообщить в Telegram через", self.stall_alert)
+        record_form.addRow(self.prevent_sleep)
+        record_form.addRow(self.btn_gap_report)
         record_form.addRow(
             _hint(
                 "Кнопка «Запись» на экране просмотра включает постоянную запись и ставит здесь режим «Постоянная». "
@@ -178,6 +191,7 @@ class SettingsPage(QWidget):
         self.notify_person = QCheckBox("Люди")
         self.notify_vehicle = QCheckBox("Транспорт")
         self.notify_motion = QCheckBox("Любое движение")
+        self.notify_recording = QCheckBox("Остановка и восстановление записи")
         self.notify_cooldown = QSpinBox()
         self.notify_cooldown.setRange(5, 3600)
         self.notify_cooldown.setSuffix(" с")
@@ -196,6 +210,7 @@ class SettingsPage(QWidget):
         notify_form.addRow(self.notify_person)
         notify_form.addRow(self.notify_vehicle)
         notify_form.addRow(self.notify_motion)
+        notify_form.addRow(self.notify_recording)
         self.notify_cameras = QListWidget()
         self.notify_cameras.setMaximumHeight(120)
         notify_form.addRow("Камеры", self.notify_cameras)
@@ -348,6 +363,9 @@ class SettingsPage(QWidget):
         self.retention.setValue(max(0, int(rec.retention_days)))
         self.refresh_usage(rec.storage_path, rec.max_archive_gb)
         self.container.setCurrentIndex(max(0, self.container.findData(rec.container)))
+        self.stall.setValue(int(rec.stall_seconds or 20))
+        self.stall_alert.setValue(int(rec.stall_alert_seconds or 30))
+        self.prevent_sleep.setChecked(bool(rec.prevent_sleep))
         self.threshold.setValue(float(rec.motion_threshold))
         self.post.setValue(int(rec.motion_post_seconds))
         self.smart_detect.setChecked(rec.smart_detect)
@@ -364,6 +382,7 @@ class SettingsPage(QWidget):
         self.notify_person.setChecked(bool(notify.get("notify_person", True)))
         self.notify_vehicle.setChecked(bool(notify.get("notify_vehicle", True)))
         self.notify_motion.setChecked(bool(notify.get("notify_motion", False)))
+        self.notify_recording.setChecked(bool(notify.get("notify_recording", True)))
         self.notify_cooldown.setValue(int(notify.get("cooldown_seconds") or 60))
         self._notify_camera_ids = [str(item) for item in (notify.get("camera_ids") or [])]
         self._reload_notify_cameras()
@@ -385,6 +404,9 @@ class SettingsPage(QWidget):
         settings.recording.max_archive_gb = float(self.quota.value())
         settings.recording.retention_days = int(self.retention.value())
         settings.recording.container = str(self.container.currentData())
+        settings.recording.stall_seconds = int(self.stall.value())
+        settings.recording.stall_alert_seconds = int(self.stall_alert.value())
+        settings.recording.prevent_sleep = self.prevent_sleep.isChecked()
         settings.recording.motion_threshold = float(self.threshold.value())
         settings.recording.motion_post_seconds = int(self.post.value())
         settings.recording.smart_detect = self.smart_detect.isChecked()
@@ -401,6 +423,7 @@ class SettingsPage(QWidget):
             "notify_person": self.notify_person.isChecked(),
             "notify_vehicle": self.notify_vehicle.isChecked(),
             "notify_motion": self.notify_motion.isChecked(),
+            "notify_recording": self.notify_recording.isChecked(),
             "cooldown_seconds": int(self.notify_cooldown.value()),
             "camera_ids": self._selected_notify_cameras(),
         }
@@ -456,6 +479,11 @@ class SettingsPage(QWidget):
     def refresh_usage(self, storage_path: str, quota_gb: float) -> None:
         used = archive_usage_bytes(Path(storage_path)) if storage_path else 0
         self.usage_label.setText(format_archive_usage(used, float(quota_gb)))
+
+    def _show_gap_report(self) -> None:
+        from nvr.recorder.gaps import format_gap_report
+
+        QMessageBox.information(self, "Пропуски записи", format_gap_report())
 
     def _browse_storage(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Папка архива", self.storage.text())

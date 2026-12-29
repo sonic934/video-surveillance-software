@@ -36,6 +36,7 @@ class VideoWidget(QWidget):
         self.title = ""
         self.status = ""
         self.recording = False
+        self.record_health = "off"
         self.motion = False
         self.selected = False
         self.timestamp = ""
@@ -106,18 +107,32 @@ class VideoWidget(QWidget):
             painter.drawRoundedRect(8, 8, min(title_w + 12, max(24, right_limit - 16)), 22, 6, 6)
             painter.setPen(QColor("#f4fbff"))
             painter.drawText(14, 24, self.title)
-        if self.recording:
+        health = self.record_health
+        if health in ("", "off") and self.recording:
+            health = "ok"
+        if self.recording or health in ("stalled", "error", "starting"):
             rec_x = 18 + title_w
             rec_y = 10
-            if rec_x + 44 >= right_limit:
+            badge = "REC"
+            color = QColor("#ff3b4e")
+            width = 42
+            if health == "starting":
+                badge = "REC…"
+                color = QColor("#d97706")
+                width = 52
+            elif health in ("stalled", "error"):
+                badge = "НЕТ REC"
+                color = QColor("#b91c1c")
+                width = 68
+            if rec_x + width + 2 >= right_limit:
                 # Метка времени и адрес не должны прятать индикатор записи.
                 rec_x = 8
                 rec_y = max(32, self.height() - 28)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#ff3b4e"))
-            painter.drawRoundedRect(rec_x, rec_y, 42, 18, 4, 4)
+            painter.setBrush(color)
+            painter.drawRoundedRect(rec_x, rec_y, width, 18, 4, 4)
             painter.setPen(QColor("#ffffff"))
-            painter.drawText(rec_x + 7, rec_y + 13, "REC")
+            painter.drawText(rec_x + 7, rec_y + 13, badge)
         if right:
             chip_x = max(8, self.width() - right_w - 8)
             painter.setPen(Qt.PenStyle.NoPen)

@@ -573,12 +573,15 @@ class MainWindow(QMainWindow):
                 continue
             image = self.presenter.take_image(channel.key)
             recording = self.recorder.channel_is_recording(camera.id, channel.index)
+            health = self.recorder.channel_health(camera.id, channel.index)
             if self.demo and channel_record_mode(camera, channel.index, self.settings.recording.mode) == "continuous":
                 recording = True
+                health = "ok"
             motion = self.motion_flags.get(channel.key, 0) > now
             flags_changed = (
                 tile.title != channel.name
                 or tile.recording != recording
+                or tile.record_health != health
                 or tile.motion != motion
                 or tile.status != ""
                 or tile.show_timestamp != self.settings.show_tile_timestamp
@@ -586,6 +589,7 @@ class MainWindow(QMainWindow):
             tile.title = channel.name
             tile.host = camera.host
             tile.recording = recording
+            tile.record_health = health
             tile.motion = motion
             tile.status = ""
             tile.show_timestamp = self.settings.show_tile_timestamp
@@ -961,7 +965,9 @@ class MainWindow(QMainWindow):
         if self._runtime_started:
             self.recorder.start()
         recording = any(self.recorder.is_recording(camera.id) for camera in self.settings.cameras)
-        self.chip_rec.setVisible(recording)
+        summary = self.recorder.health_summary()
+        self.chip_rec.setText(f"● {summary}")
+        self.chip_rec.setVisible(self._recording_requested() or recording)
         self._refresh_archive_usage()
         self._sync_record_button()
         self._show_recording_errors()

@@ -23,6 +23,7 @@ class NotifySettings:
     notify_person: bool = True
     notify_vehicle: bool = True
     notify_motion: bool = False
+    notify_recording: bool = True
     camera_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -37,6 +38,7 @@ class NotifySettings:
             "notify_person": self.notify_person,
             "notify_vehicle": self.notify_vehicle,
             "notify_motion": self.notify_motion,
+            "notify_recording": self.notify_recording,
             "camera_ids": list(self.camera_ids),
         }
 
@@ -54,6 +56,7 @@ class NotifySettings:
             notify_person=bool(data.get("notify_person", True)),
             notify_vehicle=bool(data.get("notify_vehicle", True)),
             notify_motion=bool(data.get("notify_motion", False)),
+            notify_recording=bool(data.get("notify_recording", True)),
             camera_ids=[str(item) for item in (data.get("camera_ids") or [])],
         )
         settings.cooldown_seconds = max(5, settings.cooldown_seconds)
