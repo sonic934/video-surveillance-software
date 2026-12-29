@@ -33,6 +33,44 @@ def test_cooldown_and_class_rules():
     assert not notifier.allows(settings, "other", "person")
 
 
+def test_detect_objects_returns_triggered_channels(tmp_path, monkeypatch):
+    import numpy as np
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+
+    from nvr.detect.objects import Detection
+    from nvr.models import Camera, RecordingSettings
+    from nvr.recorder.recorder import RecordJob, RecordTarget
+
+    camera = Camera(id="cam", name="Двор", main_rtsp="rtsp://example/stream")
+    settings = RecordingSettings(mode="motion", smart_detect=True, detect_person=True)
+    target = RecordTarget(
+        key=camera.id,
+        camera_id=camera.id,
+        channel_index=None,
+        name=camera.name,
+        url=camera.main_rtsp,
+        crop=None,
+        encode=False,
+        mode="motion",
+        kind="motion",
+    )
+    job = RecordJob(camera, settings, target)
+
+    class FakeDetector:
+        available = True
+
+        def detect(self, frame, crop, confidence, classes, zones):
+            return [Detection("person", 0.91, 0.1, 0.1, 0.2, 0.4)]
+
+    job.objects = FakeDetector()
+    job.notify_settings.notify_person = False
+    frame = np.zeros((32, 32, 3), dtype=np.uint8)
+    channel = camera.channels()[0]
+    assert job._detect_objects(frame, [channel.key]) == [channel.key]
+
+
 def test_telegram_requires_token():
     try:
         send_telegram("", "1", "тест")

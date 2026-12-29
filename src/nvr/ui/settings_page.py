@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -45,6 +46,8 @@ class SettingsPage(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._notify_camera_ids: list[str] = []
+        self._notify_cameras: list = []
         outer = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -175,12 +178,16 @@ class SettingsPage(QWidget):
         notify_form.addRow(self.notify_person)
         notify_form.addRow(self.notify_vehicle)
         notify_form.addRow(self.notify_motion)
+        self.notify_cameras = QListWidget()
+        self.notify_cameras.setMaximumHeight(120)
+        notify_form.addRow("Камеры", self.notify_cameras)
         notify_form.addRow("Пауза между тревогами", self.notify_cooldown)
         notify_form.addRow(
             _hint(
                 "Токены шифруются так же, как пароли камер. "
                 "Для Telegram создайте бота у @BotFather и напишите ему любое сообщение, затем укажите chat id. "
-                "Для VK нужен ключ сообщества с правом сообщений и peer id получателя."
+                "Для VK нужен ключ сообщества с правом сообщений и peer id получателя. "
+                "Если отмечены все камеры или список пуст, тревоги приходят со всех камер."
             )
         )
         layout.addWidget(notify_box)
@@ -319,6 +326,8 @@ class SettingsPage(QWidget):
         self.notify_vehicle.setChecked(bool(notify.get("notify_vehicle", True)))
         self.notify_motion.setChecked(bool(notify.get("notify_motion", False)))
         self.notify_cooldown.setValue(int(notify.get("cooldown_seconds") or 60))
+        self._notify_camera_ids = [str(item) for item in (notify.get("camera_ids") or [])]
+        self._reload_notify_cameras()
         self.snapshots.setText(settings.snapshot_path)
         self.auto_connect.setChecked(settings.auto_connect)
         self.autostart.setChecked(settings.autostart)
@@ -351,7 +360,7 @@ class SettingsPage(QWidget):
             "notify_vehicle": self.notify_vehicle.isChecked(),
             "notify_motion": self.notify_motion.isChecked(),
             "cooldown_seconds": int(self.notify_cooldown.value()),
-            "camera_ids": list((settings.notify or {}).get("camera_ids") or []),
+            "camera_ids": self._selected_notify_cameras(),
         }
         settings.snapshot_path = self.snapshots.text().strip()
         settings.auto_connect = self.auto_connect.isChecked()
@@ -361,6 +370,33 @@ class SettingsPage(QWidget):
         settings.show_tile_timestamp = self.show_timestamp.isChecked()
         settings.raise_process_priority = self.raise_priority.isChecked()
         return settings
+
+    def set_cameras(self, cameras) -> None:
+        self._notify_cameras = list(cameras or [])
+        self._reload_notify_cameras()
+
+    def _reload_notify_cameras(self) -> None:
+        selected = set(self._notify_camera_ids)
+        self.notify_cameras.clear()
+        for camera in self._notify_cameras:
+            item = QListWidgetItem(camera.name or camera.id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setData(Qt.ItemDataRole.UserRole, camera.id)
+            checked = not selected or camera.id in selected
+            item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+            self.notify_cameras.addItem(item)
+
+    def _selected_notify_cameras(self) -> list[str]:
+        if self.notify_cameras.count() == 0:
+            return list(self._notify_camera_ids)
+        checked: list[str] = []
+        for index in range(self.notify_cameras.count()):
+            item = self.notify_cameras.item(index)
+            if item.checkState() == Qt.CheckState.Checked:
+                checked.append(str(item.data(Qt.ItemDataRole.UserRole)))
+        if len(checked) == self.notify_cameras.count():
+            return []
+        return checked
 
     def refresh_usage(self, storage_path: str, quota_gb: float) -> None:
         used = archive_usage_bytes(Path(storage_path)) if storage_path else 0

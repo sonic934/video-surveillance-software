@@ -40,6 +40,7 @@ from nvr.recorder.ffmpeg import (
 )
 from nvr.recorder.motion import MotionDetector
 from nvr.recorder.storage import EMERGENCY_FREE_GB, cleanup_storage, free_gb
+from nvr.streams.crop import crop_frame
 
 NO_OUTPUT_SECONDS = 8.0
 from nvr.winjob import assign_child, stop_child
@@ -472,6 +473,7 @@ class RecordJob:
             )
             self._notify(frame, channel, best.kind, best.confidence)
             found.append(channel.key)
+        return found
 
     def _notify(self, frame, channel, kind: str, confidence: float) -> None:
         settings = self.notify_settings
@@ -479,7 +481,7 @@ class RecordJob:
             return
         jpeg = None
         try:
-            region = frame
+            region = crop_frame(frame, channel.crop)
             ok, encoded = cv2.imencode(".jpg", region)
             if ok:
                 jpeg = encoded.tobytes()
@@ -487,8 +489,12 @@ class RecordJob:
             jpeg = None
         label = {"person": "человек", "vehicle": "транспорт", "motion": "движение"}.get(kind, kind)
         text = f"{channel.name}: {label}, уверенность {confidence:.2f}"
-        self.notifier.send(settings, text, jpeg)
-        return found
+        threading.Thread(
+            target=self.notifier.send,
+            args=(settings, text, jpeg),
+            name="alarm-notify",
+            daemon=True,
+        ).start()
 
 
 class RecorderService:
