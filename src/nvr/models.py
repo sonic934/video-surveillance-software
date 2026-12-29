@@ -348,6 +348,8 @@ class AppSettings:
     check_updates: bool = True
     show_tile_timestamp: bool = False
     raise_process_priority: bool = False
+    autostart: bool = False
+    close_to_tray: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -361,6 +363,8 @@ class AppSettings:
             "check_updates": self.check_updates,
             "show_tile_timestamp": self.show_tile_timestamp,
             "raise_process_priority": self.raise_process_priority,
+            "autostart": self.autostart,
+            "close_to_tray": self.close_to_tray,
         }
 
     @classmethod
@@ -384,6 +388,8 @@ class AppSettings:
             check_updates=bool(data.get("check_updates", True)),
             show_tile_timestamp=bool(data.get("show_tile_timestamp", False)),
             raise_process_priority=bool(data.get("raise_process_priority", False)),
+            autostart=bool(data.get("autostart", False)),
+            close_to_tray=bool(data.get("close_to_tray", True)),
         )
 
 

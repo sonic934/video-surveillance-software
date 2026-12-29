@@ -126,10 +126,14 @@ def offer_update(parent: QWidget, release: ReleaseInfo) -> bool:
             return
         log.info("Установщик обновления запущен, программа закрывается сразу, без диалога")
         window = parent.window()
-        window.close()
-        app = QApplication.instance()
-        if app is not None:
-            app.quit()
+        quit_app = getattr(window, "request_quit", None)
+        if callable(quit_app):
+            quit_app()
+        else:
+            window.close()
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
 
     def on_fail(message: str) -> None:
         progress.close()

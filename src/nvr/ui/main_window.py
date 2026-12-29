@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QHBoxLayout,
     QInputDialog,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from nvr.autostart import set_enabled as set_autostart
 from nvr.config import save_settings
 from nvr.mediaio import write_image
 from nvr.models import (
@@ -53,6 +56,7 @@ from nvr.ui.live_grid import LiveGrid
 from nvr.ui.playback_widget import PlaybackWidget
 from nvr.ui.ptz_panel import PtzPanel
 from nvr.ui.settings_page import SettingsPage
+from nvr.ui.tray import TrayController, app_icon
 from nvr.ui.update_dialog import CheckWorker, offer_update
 from nvr.ui.icons import set_button_icon, svg_icon
 from nvr.ui import strings as S
@@ -162,7 +166,13 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.demo = demo
         self.setWindowTitle(S.APP_TITLE)
+        icon = app_icon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.resize(1280, 760)
+        self._force_quit = False
+        self._tray: TrayController | None = None
+        self.start_in_tray = False
         self.streams = StreamManager()
         self.recorder = RecorderService(settings.recording)
         self.presenter = LivePresenter(self.streams, self.recorder)
@@ -216,6 +226,7 @@ class MainWindow(QMainWindow):
         self.frame_timer.start(40)
         cpu_percent()
         self._refresh_all()
+        self._setup_tray()
 
     def start_runtime(self) -> None:
         """Фоновые службы после показа окна: запись, потоки, статистика диска."""
@@ -228,6 +239,8 @@ class MainWindow(QMainWindow):
         if self.settings.auto_connect or self.demo:
             self._start_streams()
         self._update_stats()
+        if self.start_in_tray and self._tray_ready():
+            self.hide_to_tray()
 
     def schedule_startup_update_check(self) -> None:
         if self.demo or not self.settings.check_updates:
@@ -846,6 +859,8 @@ class MainWindow(QMainWindow):
         )
         self.btn_record.setChecked(active)
         self.btn_record.setText("Остановить запись" if active else "Запись")
+        if self._tray is not None:
+            self._tray.set_recording(active)
 
     def _persist(self) -> None:
         if self.demo:
@@ -859,6 +874,11 @@ class MainWindow(QMainWindow):
             self._record_mode_before_stop = self.settings.recording.mode
         self._persist()
         apply_process_priority(self.settings.raise_process_priority)
+        try:
+            set_autostart(self.settings.autostart)
+        except OSError:
+            log.exception("Не удалось изменить автозапуск Windows")
+        self._apply_quit_policy()
         self.recorder.sync(self.settings.cameras, self.settings.recording)
         self._sync_record_button()
         self.recorder.enforce_storage()
@@ -1162,11 +1182,68 @@ class MainWindow(QMainWindow):
             return
         super().keyPressEvent(event)
 
+    def _setup_tray(self) -> None:
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            self._apply_quit_policy()
+            return
+        if not TrayController.available():
+            self._apply_quit_policy()
+            return
+        tray = TrayController(self)
+        tray.action_open.triggered.connect(self.restore_from_tray)
+        tray.action_record.triggered.connect(self.toggle_record)
+        tray.action_quit.triggered.connect(self.request_quit)
+        tray.show()
+        tray.set_recording(self._recording_requested())
+        self._tray = tray
+        self._apply_quit_policy()
+
+    def _tray_ready(self) -> bool:
+        return self._tray is not None and self._tray.is_visible()
+
+    def _apply_quit_policy(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        hide = bool(self.settings.close_to_tray and self._tray_ready() and not self._force_quit)
+        app.setQuitOnLastWindowClosed(not hide)
+
+    def hide_to_tray(self) -> None:
+        self.hide()
+        if self._tray is not None:
+            self._tray.set_recording(self._recording_requested())
+
+    def restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def request_quit(self) -> None:
+        self._force_quit = True
+        self._apply_quit_policy()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _should_hide_to_tray(self) -> bool:
+        if self._force_quit or getattr(self, "_closing", False):
+            return False
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return False
+        return bool(self.settings.close_to_tray and self._tray_ready())
+
     def closeEvent(self, event) -> None:  # noqa: N802
         if getattr(self, "_closing", False):
             event.accept()
             return
+        if self._should_hide_to_tray():
+            event.ignore()
+            self.hide_to_tray()
+            return
         self._closing = True
+        if self._tray is not None:
+            self._tray.hide()
         self.hide()
         self.stats_timer.stop()
         self.frame_timer.stop()

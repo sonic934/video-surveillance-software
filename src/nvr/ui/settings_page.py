@@ -131,6 +131,16 @@ class SettingsPage(QWidget):
         layout.addWidget(snap_box)
 
         self.auto_connect = QCheckBox("Подключать камеры при запуске")
+        self.autostart = QCheckBox("Запускать вместе с Windows")
+        self.autostart.setToolTip(
+            "Программа стартует при входе в Windows для текущего пользователя, без прав администратора. "
+            "При таком запуске окно сразу сворачивается в область уведомлений, запись продолжается."
+        )
+        self.close_to_tray = QCheckBox("При закрытии окна сворачивать в область уведомлений")
+        self.close_to_tray.setToolTip(
+            "Крестик прячет окно, запись и камеры продолжают работать. "
+            "Полный выход — пункт «Выход» в меню значка у часов."
+        )
         self.raise_priority = QCheckBox("Повышенный приоритет процесса")
         self.raise_priority.setToolTip(
             "По умолчанию выключено. Если включить, Windows ставит приоритет AboveNormal, "
@@ -144,9 +154,17 @@ class SettingsPage(QWidget):
         view_box = QGroupBox("Просмотр")
         view_layout = QVBoxLayout(view_box)
         view_layout.addWidget(self.auto_connect)
+        view_layout.addWidget(self.autostart)
+        view_layout.addWidget(self.close_to_tray)
         view_layout.addWidget(self.raise_priority)
         view_layout.addWidget(self.show_timestamp)
-        view_layout.addWidget(_hint("Метка времени программы выключена, если камера уже рисует свою."))
+        view_layout.addWidget(
+            _hint(
+                "Метка времени программы выключена, если камера уже рисует свою. "
+                "Автозапуск пишет команду в реестр текущего пользователя. "
+                "Значок у часов: открыть окно, включить или выключить запись, выйти."
+            )
+        )
         layout.addWidget(view_box)
 
         self.check_updates = QCheckBox("Проверять обновления при запуске")
@@ -181,6 +199,8 @@ class SettingsPage(QWidget):
         self.post.setValue(int(rec.motion_post_seconds))
         self.snapshots.setText(settings.snapshot_path)
         self.auto_connect.setChecked(settings.auto_connect)
+        self.autostart.setChecked(settings.autostart)
+        self.close_to_tray.setChecked(settings.close_to_tray)
         self.check_updates.setChecked(settings.check_updates)
         self.show_timestamp.setChecked(settings.show_tile_timestamp)
         self.raise_priority.setChecked(settings.raise_process_priority)
@@ -196,6 +216,8 @@ class SettingsPage(QWidget):
         settings.recording.motion_post_seconds = int(self.post.value())
         settings.snapshot_path = self.snapshots.text().strip()
         settings.auto_connect = self.auto_connect.isChecked()
+        settings.autostart = self.autostart.isChecked()
+        settings.close_to_tray = self.close_to_tray.isChecked()
         settings.check_updates = self.check_updates.isChecked()
         settings.show_tile_timestamp = self.show_timestamp.isChecked()
         settings.raise_process_priority = self.raise_priority.isChecked()
