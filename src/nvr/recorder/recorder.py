@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from nvr.archive.catalog import camera_dir
+from nvr.archive.kinds import kind_for_mode, write_kind
 from nvr.models import (
     RECORD_CHANNELS,
     Camera,
@@ -44,6 +45,7 @@ class RecordTarget:
     crop: CropRect | None
     encode: bool
     mode: str
+    kind: str = "continuous"
 
 
 def plan_recordings(camera: Camera, settings: RecordingSettings) -> list[RecordTarget]:
@@ -69,6 +71,10 @@ def plan_recordings(camera: Camera, settings: RecordingSettings) -> list[RecordT
                     crop=channel.crop,
                     encode=True,
                     mode=mode,
+                    kind=kind_for_mode(
+                        mode,
+                        manual=settings.mode == "off" and camera.recording_mode not in ("", "inherit", "off"),
+                    ),
                 )
             )
         return targets
@@ -88,6 +94,10 @@ def plan_recordings(camera: Camera, settings: RecordingSettings) -> list[RecordT
             crop=None,
             encode=False,
             mode=mode or "off",
+            kind=kind_for_mode(
+                mode or "off",
+                manual=settings.mode == "off" and camera.recording_mode not in ("", "inherit", "off"),
+            ),
         )
     ]
 
@@ -266,6 +276,20 @@ class RecordJob:
                 except OSError:
                     pass
 
+    def tag_new_files(self) -> None:
+        root = camera_dir(self.storage_root(), self.camera.id, self.camera.name)
+        if not root.exists():
+            return
+        for path in root.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in {".mkv", ".mp4"}:
+                continue
+            if self.target.channel_index is None:
+                if not path.name.startswith(self.camera.id + "_") or "_ch" in path.stem:
+                    continue
+            elif not path.name.startswith(f"{self.camera.id}_ch{self.target.channel_index}_"):
+                continue
+            write_kind(path, self.target.kind)
+
     def poll(self) -> None:
         with self._lock:
             proc = self.process
@@ -421,6 +445,7 @@ class RecorderService:
             for job in jobs:
                 try:
                     job.poll()
+                    job.tag_new_files()
                 except Exception:
                     log.exception("Ошибка обслуживания записи")
             now = time.time()

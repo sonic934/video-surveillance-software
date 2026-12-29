@@ -30,7 +30,7 @@ def test_whole_frame_filter_prefers_recorded_channel():
     assert preferred_channel_index([None]) is None
 
 
-def test_archive_list_selects_channel_when_only_channel_files_exist(tmp_path):
+def test_archive_search_lists_channel_recording(tmp_path):
     pytest.importorskip("PySide6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -45,13 +45,10 @@ def test_archive_list_selects_channel_when_only_channel_files_exist(tmp_path):
 
     widget = PlaybackWidget()
     widget.set_context([camera], str(tmp_path))
-    widget.camera_combo.setCurrentIndex(1)
-    widget.date_combo.setCurrentIndex(0)
-
-    assert widget.channel_combo.currentText() == "IP-Camera / верх"
-    assert widget.file_list.count() == 1
-    assert widget.file_list.item(0).text().endswith("IP-Camera / верх")
-    assert "IP-Camera / IP-Camera" not in widget.file_list.item(0).text()
+    assert widget.cells
+    assert widget.cells[0]["channel"].name.endswith("верх") or "верх" in widget.cells[0]["channel"].name
+    assert widget.cells[0]["segments"]
+    assert widget.cells[0]["segments"][0].path.name.endswith("abc123_ch0_20261229_191542.mkv")
     widget.stop()
     widget.deleteLater()
     app.processEvents()

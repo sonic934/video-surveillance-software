@@ -52,7 +52,7 @@ def _run(argv: list[str] | None) -> int:
     from nvr.config import load_settings, save_settings
     from nvr.demo import demo_cameras
     from nvr.ui.main_window import MainWindow
-    from nvr.ui.styles import APP_QSS
+    from nvr.ui.theme import stylesheet
 
     log.info("Настройки и интерфейс загружаются")
     config_path = Path(args.config) if args.config else None
@@ -79,7 +79,7 @@ def _run(argv: list[str] | None) -> int:
 
     app = QApplication(sys.argv if argv is None else [sys.argv[0], *argv])
     app.setApplicationName(__app_name__)
-    app.setStyleSheet(APP_QSS)
+    app.setStyleSheet(stylesheet())
     window = MainWindow(runtime, demo=args.demo)
     window.show()
     window.raise_()

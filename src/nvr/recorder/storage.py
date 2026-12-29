@@ -150,6 +150,9 @@ def _size(path: Path) -> int:
 def _unlink(path: Path) -> bool:
     try:
         path.unlink()
+        sidecar = Path(str(path) + ".kind")
+        if sidecar.exists():
+            sidecar.unlink()
         log.info("Удалена старая запись: %s", path)
         return True
     except OSError:

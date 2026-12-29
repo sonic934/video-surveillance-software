@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from nvr.archive.kinds import read_kind
 from nvr.recorder.storage import VIDEO_SUFFIXES
 
 STAMP_RE = re.compile(r"(?P<stamp>\d{8}_\d{6})")
@@ -22,6 +23,7 @@ class RecordingItem:
     size_bytes: int
     ended_at: datetime | None = None
     channel_index: int | None = None
+    kind: str = "continuous"
 
     @property
     def date_key(self) -> str:
@@ -80,6 +82,7 @@ def list_recordings(
             started_at=started,
             size_bytes=path.stat().st_size,
             channel_index=parse_channel_index(path),
+            kind=read_kind(path),
         )
         if date_key and item.date_key != date_key:
             continue

@@ -6,7 +6,7 @@ from datetime import datetime
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 
@@ -72,53 +72,67 @@ class VideoWidget(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.fillRect(self.rect(), QColor("#0d1014"))
+        painter.fillRect(self.rect(), QColor("#0b0e13"))
+        body = self.rect().adjusted(2, 2, -3, -3)
+        painter.setClipRect(body)
         if self._pixmap and not self._pixmap.isNull():
             pixmap = self._pixmap
-            if pixmap.width() != self.width() or pixmap.height() != self.height():
+            if pixmap.width() != body.width() or pixmap.height() != body.height():
                 pixmap = pixmap.scaled(
-                    self.size(),
+                    body.size(),
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.FastTransformation,
                 )
-            x = (self.width() - pixmap.width()) // 2
-            y = (self.height() - pixmap.height()) // 2
+            x = body.x() + (body.width() - pixmap.width()) // 2
+            y = body.y() + (body.height() - pixmap.height()) // 2
             painter.drawPixmap(x, y, pixmap)
         else:
-            painter.setPen(QColor("#8b929c"))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.status or "Нет сигнала")
+            painter.setPen(QColor("#8ea0b5"))
+            painter.drawText(body, Qt.AlignmentFlag.AlignCenter, self.status or "Нет сигнала")
+        painter.setClipping(False)
 
         font = QFont()
         font.setPointSize(9)
         painter.setFont(font)
         if self.title:
             metrics_w = painter.fontMetrics().horizontalAdvance(self.title) + 16
-            painter.fillRect(8, 8, metrics_w, 22, QColor(0, 0, 0, 150))
-            painter.setPen(QColor("#f2f4f7"))
-            painter.drawText(16, 24, self.title)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(8, 12, 18, 180))
+            painter.drawRoundedRect(10, 10, metrics_w, 22, 6, 6)
+            painter.setPen(QColor("#f4fbff"))
+            painter.drawText(18, 26, self.title)
         stamp_visible = bool(self.show_timestamp and self.timestamp)
         if stamp_visible:
             tw = painter.fontMetrics().horizontalAdvance(self.timestamp) + 16
-            painter.fillRect(self.width() - tw - 8, 8, tw, 22, QColor(0, 0, 0, 150))
-            painter.setPen(QColor("#f2f4f7"))
-            painter.drawText(self.width() - tw, 24, self.timestamp)
-        if self.recording:
-            rec_w = 52
-            rec_x = self.width() - rec_w - 8
-            rec_y = 34 if stamp_visible else 8
-            painter.fillRect(rec_x, rec_y, rec_w, 20, QColor(0, 0, 0, 150))
-            painter.setBrush(QColor("#e53935"))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(rec_x + 6, rec_y + 5, 10, 10)
-            painter.setPen(QColor("#ff6b6b"))
-            painter.drawText(rec_x + 20, rec_y + 15, "REC")
+            painter.setBrush(QColor(8, 12, 18, 180))
+            painter.drawRoundedRect(self.width() - tw - 10, 10, tw, 22, 6, 6)
+            painter.setPen(QColor("#e7eef7"))
+            painter.drawText(self.width() - tw - 2, 26, self.timestamp)
+        if self.recording:
+            rec_w = 58
+            rec_x = self.width() - rec_w - 10
+            rec_y = 38 if stamp_visible else 10
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(8, 12, 18, 180))
+            painter.drawRoundedRect(rec_x, rec_y, rec_w, 20, 6, 6)
+            painter.setBrush(QColor("#ff4d5e"))
+            painter.drawEllipse(rec_x + 7, rec_y + 5, 10, 10)
+            painter.setPen(QColor("#ff8b96"))
+            painter.drawText(rec_x + 22, rec_y + 15, "REC")
         if self.motion:
-            painter.setPen(QColor("#ffca28"))
-            painter.drawText(10, self.height() - 10, "движение")
-        border = QColor("#2f6fed") if self.selected else QColor("#2a303a")
-        painter.setPen(border)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(0, 0, self.width() - 1, self.height() - 1)
+            painter.setPen(QColor("#f0b429"))
+            painter.drawText(12, self.height() - 12, "движение")
+        if self.selected:
+            painter.setPen(QPen(QColor(34, 211, 238, 70), 6))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(self.rect().adjusted(3, 3, -4, -4), 8, 8)
+            painter.setPen(QPen(QColor("#22d3ee"), 2))
+            painter.drawRoundedRect(self.rect().adjusted(2, 2, -3, -3), 8, 8)
+        else:
+            painter.setPen(QPen(QColor("#243244"), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -2, -2), 8, 8)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

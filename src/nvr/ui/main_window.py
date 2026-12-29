@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -51,6 +52,7 @@ from nvr.ui.playback_widget import PlaybackWidget
 from nvr.ui.ptz_panel import PtzPanel
 from nvr.ui.settings_page import SettingsPage
 from nvr.ui.update_dialog import CheckWorker, offer_update
+from nvr.ui.icons import set_button_icon, svg_icon
 from nvr.ui import strings as S
 
 log = logging.getLogger(__name__)
@@ -130,6 +132,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(self._build_topbar())
         self.stack = QStackedWidget()
         outer.addWidget(self.stack, 1)
+        outer.addWidget(self._build_footer())
         self.stack.addWidget(self._build_live_page())
         self.playback = PlaybackWidget()
         self.stack.addWidget(self.playback)
@@ -201,26 +204,60 @@ class MainWindow(QMainWindow):
         bar.setObjectName("TopBar")
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(10, 6, 10, 6)
+        brand = QLabel("Видеонаблюдение ONVIF")
+        brand.setObjectName("Brand")
+        layout.addWidget(brand)
         self.tab_group = QButtonGroup(self)
         self.tab_group.setExclusive(True)
         tabs = [
-            ("Просмотр", 0),
-            ("Архив", 1),
-            ("Камеры", 2),
-            ("Настройки", 3),
+            ("Просмотр", 0, "grid", "#d7faff"),
+            ("Архив", 1, "film", "#d7faff"),
+            ("Камеры", 2, "camera", "#3ddc84"),
+            ("Настройки", 3, "gear", "#d7faff"),
         ]
         self.tab_buttons: list[QPushButton] = []
-        for text, index in tabs:
+        for text, index, icon_name, color in tabs:
             btn = QPushButton(text)
             btn.setObjectName("TabButton")
             btn.setCheckable(True)
+            btn.setIcon(svg_icon(icon_name, color, 18))
             btn.clicked.connect(lambda _=False, i=index: self._show_tab(i))
             self.tab_group.addButton(btn, index)
             layout.addWidget(btn)
             self.tab_buttons.append(btn)
         self.tab_buttons[0].setChecked(True)
         layout.addStretch(1)
+        self.chip_online = QLabel("● 0 онлайн")
+        self.chip_online.setObjectName("ChipOnline")
+        self.chip_rec = QLabel("● REC")
+        self.chip_rec.setObjectName("ChipRec")
+        self.chip_rec.hide()
+        self.clock_label = QLabel(datetime.now().strftime("%H:%M:%S"))
+        self.clock_label.setObjectName("ClockLabel")
+        layout.addWidget(self.chip_online)
+        layout.addWidget(self.chip_rec)
+        layout.addWidget(self.clock_label)
         return bar
+
+    def _build_footer(self) -> QWidget:
+        footer = QWidget()
+        footer.setObjectName("StatusFooter")
+        layout = QHBoxLayout(footer)
+        layout.setContentsMargins(10, 4, 10, 4)
+        self.lbl_cpu = QLabel("ЦП: —")
+        self.lbl_ram = QLabel("ОЗУ: —")
+        self.lbl_disk = QLabel("Архив: —")
+        for lbl in (self.lbl_cpu, self.lbl_ram, self.lbl_disk):
+            lbl.setObjectName("StatLabel")
+            layout.addWidget(lbl)
+        self.archive_bar = QProgressBar()
+        self.archive_bar.setRange(0, 100)
+        self.archive_bar.setValue(0)
+        self.archive_bar.setFixedWidth(180)
+        self.archive_bar.setTextVisible(False)
+        layout.addWidget(self.archive_bar)
+        layout.addStretch(1)
+        return footer
 
     def _build_live_page(self) -> QWidget:
         page = QWidget()
@@ -288,21 +325,17 @@ class MainWindow(QMainWindow):
         bottom_layout.addSpacing(24)
         self.btn_snapshot = QPushButton("Снимок")
         self.btn_snapshot.setObjectName("ActionButton")
+        set_button_icon(self.btn_snapshot, "camera-shot", "#d7faff")
         self.btn_record = QPushButton("Запись")
         self._record_mode_before_stop = "continuous"
         self.btn_record.setObjectName("ActionButton")
         self.btn_record.setCheckable(True)
+        set_button_icon(self.btn_record, "record", "#ff5a67")
         self.btn_snapshot.clicked.connect(self.take_snapshot)
         self.btn_record.clicked.connect(self.toggle_record)
         bottom_layout.addWidget(self.btn_snapshot)
         bottom_layout.addWidget(self.btn_record)
         bottom_layout.addStretch(1)
-        self.lbl_cpu = QLabel("ЦП: —")
-        self.lbl_ram = QLabel("ОЗУ: —")
-        self.lbl_disk = QLabel("Архив: —")
-        for lbl in (self.lbl_cpu, self.lbl_ram, self.lbl_disk):
-            lbl.setObjectName("StatLabel")
-            bottom_layout.addWidget(lbl)
         layout.addWidget(bottom)
         return page
 
@@ -748,6 +781,15 @@ class MainWindow(QMainWindow):
     def _update_stats(self) -> None:
         self.lbl_cpu.setText(f"ЦП: {cpu_percent():.0f}%")
         self.lbl_ram.setText(f"ОЗУ: {process_ram_mb():.0f} МБ")
+        self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
+        online = 0
+        for camera in self.settings.cameras:
+            stream = self.streams.get(camera.id)
+            if stream and stream.status == "live":
+                online += 1
+        self.chip_online.setText(f"● {online} онлайн")
+        recording = any(self.recorder.is_recording(camera.id) for camera in self.settings.cameras)
+        self.chip_rec.setVisible(recording)
         self._refresh_archive_usage()
         self._sync_record_button()
 
@@ -761,6 +803,8 @@ class MainWindow(QMainWindow):
         used = archive_usage_gb(Path(path)) if path else 0.0
         text = f"Архив: {used:.1f} из {quota:.0f} ГБ"
         self.lbl_disk.setText(text)
+        percent = 0 if quota <= 0 else min(100, int(used / quota * 100))
+        self.archive_bar.setValue(percent)
         if self.stack.currentIndex() == 3:
             self.settings_page.usage_label.setText(text)
 

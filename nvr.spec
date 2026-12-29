@@ -11,7 +11,7 @@ root = Path(SPECPATH)
 
 # Demo stills stay in the source tree for tests. The shipped package starts
 # with an empty camera list and does not include demo media.
-datas = []
+datas = [(str(root / "src" / "nvr" / "ui" / "icons"), "nvr/ui/icons")]
 binaries = []
 hiddenimports = [
     "nvr",
@@ -28,6 +28,7 @@ hiddenimports = [
     "PySide6.QtCore",
     "PySide6.QtGui",
     "PySide6.QtWidgets",
+    "PySide6.QtSvg",
 ]
 
 # One ffmpeg.exe for recording and demo clips. OpenCV keeps its own decode DLL.
@@ -148,10 +149,12 @@ _KEEP_QT_ROOT = {
     "qt6gui.dll",
     "qt6widgets.dll",
     "qt6network.dll",
+    "qt6svg.dll",
     "qtcore.pyd",
     "qtgui.pyd",
     "qtwidgets.pyd",
     "qtnetwork.pyd",
+    "qtsvg.pyd",
     "pyside6.abi3.dll",
     "msvcp140.dll",
     "msvcp140_1.dll",
