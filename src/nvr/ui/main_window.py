@@ -66,6 +66,7 @@ from nvr.ui.live_grid import LiveGrid
 from nvr.ui.playback_widget import PlaybackWidget
 from nvr.ui.ptz_panel import PtzPanel
 from nvr.notify import NotifySettings
+from nvr.remote import RemoteHub, RemoteServer, new_pair_token
 from nvr.ui.login_dialog import LoginDialog
 from nvr.ui.settings_page import SettingsPage
 from nvr.ui.tray import TrayController, app_icon
@@ -190,6 +191,7 @@ class MainWindow(QMainWindow):
         self.locked = False
         self.streams = StreamManager()
         self.recorder = RecorderService(settings.recording)
+        self.remote = RemoteServer(WindowHub(self))
         self.presenter = LivePresenter(self.streams, self.recorder)
         self.bridge = FrameBridge()
         self.bridge.statusReady.connect(self._on_status_ui)
@@ -252,6 +254,7 @@ class MainWindow(QMainWindow):
         self._runtime_started = True
         self.recorder.start()
         self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
+        self._sync_remote()
         self.presenter.start()
         apply_process_priority(self.settings.raise_process_priority)
         if self.settings.auto_connect or self.demo:
@@ -898,6 +901,20 @@ class MainWindow(QMainWindow):
         if self._tray is not None:
             self._tray.set_recording(active)
 
+    def _sync_remote(self) -> None:
+        if self.settings.remote_enabled:
+            if not self.settings.remote_token:
+                self.settings.remote_token = new_pair_token()
+                self._persist()
+            try:
+                self.remote.start(self.settings.remote_port, self.settings.remote_token)
+            except OSError:
+                log.exception("Не удалось запустить сервер телефона")
+                self.remote.stop()
+        else:
+            self.remote.stop()
+        self.settings_page.show_pairing(self.settings.remote_token, self.settings.remote_port)
+
     def _persist(self) -> None:
         if self.demo:
             return
@@ -908,6 +925,7 @@ class MainWindow(QMainWindow):
             return
         self.settings_page.apply_to(self.settings)
         self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
+        self._sync_remote()
         self.recorder.force_stop = self.settings.recording.mode == "off"
         if self.settings.recording.mode != "off":
             self._record_mode_before_stop = self.settings.recording.mode
@@ -1365,6 +1383,7 @@ class MainWindow(QMainWindow):
         self.stats_timer.stop()
         self.frame_timer.stop()
         arm_exit_watchdog(3.0)
+        self.remote.stop()
         self.presenter.request_stop()
         self.streams.request_stop_all()
         self.recorder.request_shutdown()
@@ -1386,3 +1405,114 @@ class MainWindow(QMainWindow):
         release_single_instance()
         event.accept()
         super().closeEvent(event)
+
+
+class WindowHub(RemoteHub):
+    def __init__(self, window: "MainWindow") -> None:
+        self.window = window
+
+    def channels(self) -> list[dict]:
+        items = []
+        for camera in self.window.settings.cameras:
+            for channel in camera.channels():
+                items.append(
+                    {
+                        "key": channel.key,
+                        "name": channel.name,
+                        "camera_id": camera.id,
+                        "camera": camera.name,
+                        "ptz": bool(camera.ptz_supported),
+                    }
+                )
+        return items
+
+    def live_jpeg(self, channel_key: str) -> bytes | None:
+        import cv2
+
+        for camera in self.window.settings.cameras:
+            for channel in camera.channels():
+                if channel.key != channel_key:
+                    continue
+                stream = self.window.streams.get(camera.id)
+                if stream is None:
+                    return None
+                frame = stream.latest_channel_frame(channel)
+                if frame is None:
+                    return None
+                ok, encoded = cv2.imencode(".jpg", frame)
+                return encoded.tobytes() if ok else None
+        return None
+
+    def events(self, limit: int = 100) -> list[dict]:
+        from nvr.events import event_id, load_events
+
+        items = []
+        for event in load_events(limit=limit):
+            row = event.to_dict()
+            row["id"] = event_id(event)
+            items.append(row)
+        return items
+
+    def event_jpeg(self, wanted: str) -> bytes | None:
+        from nvr.events import event_id, load_events
+
+        for event in load_events(limit=400):
+            if event_id(event) != wanted or not event.snapshot:
+                continue
+            path = Path(event.snapshot)
+            if path.exists():
+                return path.read_bytes()
+        return None
+
+    def recording_enabled(self) -> bool:
+        return self.window._recording_requested()
+
+    def set_recording(self, enabled: bool) -> None:
+        window = self.window
+        if enabled == window._recording_requested():
+            return
+        if enabled:
+            restore = window._record_mode_before_stop if window._record_mode_before_stop != "off" else "continuous"
+            window.settings.recording.mode = restore
+            window.recorder.force_stop = False
+        else:
+            if window.settings.recording.mode != "off":
+                window._record_mode_before_stop = window.settings.recording.mode
+            window.settings.recording.mode = "off"
+            window.recorder.force_stop = True
+        window._persist()
+        window.recorder.sync(window.settings.cameras, window.settings.recording)
+        window._sync_record_button()
+
+
+    def ptz(self, camera_id: str, action: str, pan: float, tilt: float, zoom: float) -> None:
+        camera = self.window.camera_by_id(camera_id)
+        if camera is None or not camera.ptz_supported:
+            raise RuntimeError("PTZ недоступен")
+        client = OnvifClient(camera.host, camera.port, camera.username, camera.password, camera.onvif_path)
+        if action == "move":
+            client.continuous_move(pan, tilt, zoom)
+        else:
+            client.stop()
+
+    def export_clip(self, channel_key: str, start: datetime, end: datetime, dest: Path) -> None:
+        from nvr.archive.export import export_interval
+        from nvr.archive.timeline import load_day_segments, segments_for_channel
+
+        camera = None
+        channel = None
+        for item in self.window.settings.cameras:
+            for candidate in item.channels():
+                if candidate.key == channel_key:
+                    camera = item
+                    channel = candidate
+        if camera is None or channel is None:
+            raise RuntimeError("Канал не найден")
+        storage = Path(self.window.settings.recording.storage_path)
+        loaded = load_day_segments(storage, start, range_start=start, range_end=end)
+        if end.date() != start.date():
+            loaded.extend(load_day_segments(storage, end, range_start=start, range_end=end))
+        split = len(camera.channels()) > 1
+        segments = segments_for_channel(loaded, camera.id, channel.index, split=split)
+        export_interval(segments, start, end, dest)
+

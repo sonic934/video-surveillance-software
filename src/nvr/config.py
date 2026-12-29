@@ -73,6 +73,24 @@ def _encrypt_notify(data: dict) -> dict:
     return result
 
 
+def _encrypt_remote_token(value: str) -> str:
+    text = str(value or "")
+    if text and not is_encrypted(text):
+        return encrypt_secret(text)
+    return text
+
+
+def _decrypt_remote_token(value: str) -> str:
+    stored = str(value or "")
+    if not stored:
+        return ""
+    try:
+        return decrypt_secret(stored)
+    except Exception:
+        log.exception("Не удалось расшифровать код сопряжения")
+        return ""
+
+
 def _decrypt_notify(data: dict) -> dict:
     result = dict(data or {})
     for key in ("telegram_token", "vk_token"):
@@ -109,6 +127,7 @@ def load_settings(path: Path | None = None) -> AppSettings:
     raw = dict(raw)
     raw["cameras"] = [c.to_dict() for c in cameras]
     raw["notify"] = _decrypt_notify(raw.get("notify") or {})
+    raw["remote_token"] = _decrypt_remote_token(raw.get("remote_token") or "")
     try:
         settings = AppSettings.from_dict(raw)
     except Exception:
@@ -135,6 +154,7 @@ def save_settings(settings: AppSettings, path: Path | None = None) -> None:
     payload = settings.to_dict()
     payload["cameras"] = _encrypt_cameras(settings.cameras)
     payload["notify"] = _encrypt_notify(settings.notify)
+    payload["remote_token"] = _encrypt_remote_token(settings.remote_token)
     tmp = file_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(file_path)

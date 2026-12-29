@@ -28,6 +28,14 @@ def new_id() -> str:
     return uuid4().hex[:12]
 
 
+def _remote_port(value) -> int:
+    try:
+        port = int(value or 8765)
+    except (TypeError, ValueError):
+        port = 8765
+    return min(65535, max(1024, port))
+
+
 @dataclass
 class DeviceInfo:
     manufacturer: str = ""
@@ -406,6 +414,9 @@ class AppSettings:
     autostart: bool = False
     close_to_tray: bool = True
     notify: dict = field(default_factory=dict)
+    remote_enabled: bool = False
+    remote_port: int = 8765
+    remote_token: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -422,6 +433,9 @@ class AppSettings:
             "autostart": self.autostart,
             "close_to_tray": self.close_to_tray,
             "notify": dict(self.notify or {}),
+            "remote_enabled": self.remote_enabled,
+            "remote_port": self.remote_port,
+            "remote_token": self.remote_token,
         }
 
     @classmethod
@@ -448,6 +462,9 @@ class AppSettings:
             autostart=bool(data.get("autostart", False)),
             close_to_tray=bool(data.get("close_to_tray", True)),
             notify=dict(data.get("notify") or {}),
+            remote_enabled=bool(data.get("remote_enabled", False)),
+            remote_port=_remote_port(data.get("remote_port")),
+            remote_token=str(data.get("remote_token") or ""),
         )
 
 

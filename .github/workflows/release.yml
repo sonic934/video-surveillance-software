@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,17 +53,53 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLower()
           Set-Content -Path "$setup.sha256" -Value "$hash  OnvifNvr-Setup-$version.exe" -Encoding ascii
           Compress-Archive -Path "dist\OnvifNvr\*" -DestinationPath "dist\OnvifNvr-portable-$version.zip" -Force
-          Write-Host "SHA256=$hash"
-          Write-Host "BYTES=$((Get-Item $setup).Length)"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item $setup, "$setup.sha256", "dist\OnvifNvr-portable-$version.zip" out
+          if (Test-Path release_notes.txt) { Copy-Item release_notes.txt out }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: out/*
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Build APK
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          gradle -p android assembleDebug
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk "out/OnvifNvr-${version}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: out/*
+
+  publish:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
       - name: Publish GitHub Release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          $notes = "release_notes.txt"
-          if (Test-Path $notes) {
-            gh release create "${{ github.ref_name }}" "dist\OnvifNvr-Setup-$version.exe" "dist\OnvifNvr-Setup-$version.exe.sha256" "dist\OnvifNvr-portable-$version.zip" --title "${{ github.ref_name }}" --notes-file $notes
-          } else {
-            gh release create "${{ github.ref_name }}" "dist\OnvifNvr-Setup-$version.exe" "dist\OnvifNvr-Setup-$version.exe.sha256" "dist\OnvifNvr-portable-$version.zip" --title "${{ github.ref_name }}" --generate-notes
-          }
+          notes="dist/windows-release/release_notes.txt"
+          files=$(find dist -type f ! -name release_notes.txt)
+          if [ -f "$notes" ]; then
+            gh release create "${{ github.ref_name }}" $files --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --notes-file "$notes"
+          else
+            gh release create "${{ github.ref_name }}" $files --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
+          fi

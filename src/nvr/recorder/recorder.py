@@ -15,7 +15,7 @@ from nvr.archive.kinds import kind_for_mode, write_kind
 import cv2
 
 from nvr.detect.objects import ObjectDetector
-from nvr.events import append_event, make_event
+from nvr.events import append_event, make_event, save_event_snapshot
 from nvr.notify import AlarmNotifier, NotifySettings
 from nvr.models import (
     RECORD_CHANNELS,
@@ -437,7 +437,12 @@ class RecordJob:
             for key in motion_keys:
                 channel = next((item for item in self._motion_channels() if item.key == key), None)
                 if channel is not None:
-                    append_event(make_event(self.camera.id, channel.key, channel.name, "motion"))
+                    event = save_event_snapshot(
+                        make_event(self.camera.id, channel.key, channel.name, "motion"),
+                        frame,
+                        channel.crop,
+                    )
+                    append_event(event)
                     self._notify(frame, channel, "motion", 0.0)
         return fired
 
@@ -469,7 +474,11 @@ class RecordJob:
                 continue
             best = max(detections, key=lambda item: item.confidence)
             append_event(
-                make_event(self.camera.id, channel.key, channel.name, best.kind, best.confidence)
+                save_event_snapshot(
+                    make_event(self.camera.id, channel.key, channel.name, best.kind, best.confidence),
+                    frame,
+                    channel.crop,
+                )
             )
             self._notify(frame, channel, best.kind, best.confidence)
             found.append(channel.key)
