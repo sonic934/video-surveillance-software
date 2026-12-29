@@ -344,6 +344,7 @@ class RecorderService:
     def __init__(self, settings: RecordingSettings) -> None:
         self.settings = settings
         self.jobs: dict[str, RecordJob] = {}
+        self._jobs_lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.disk_blocked = False
@@ -358,7 +359,9 @@ class RecorderService:
 
     def shutdown(self) -> None:
         self._stop.set()
-        for job in list(self.jobs.values()):
+        with self._jobs_lock:
+            jobs = list(self.jobs.values())
+        for job in jobs:
             job.stop()
         if self._thread:
             self._thread.join(timeout=3)
@@ -371,46 +374,51 @@ class RecorderService:
                 continue
             for target in plan_recordings(camera, settings):
                 wanted[target.key] = (camera, target)
-        for key in list(self.jobs):
-            if key not in wanted:
-                self.jobs[key].stop()
-                del self.jobs[key]
-        for key, (camera, target) in wanted.items():
-            job = self.jobs.get(key)
-            if job is None:
-                job = RecordJob(camera, settings, target)
-                self.jobs[key] = job
-            else:
-                job.update(camera, settings, target)
-            if self.force_stop or self.disk_blocked or target.mode == "off":
-                job.stop()
-            else:
-                job.start_continuous_if_needed()
+        with self._jobs_lock:
+            for key in list(self.jobs):
+                if key not in wanted:
+                    self.jobs[key].stop()
+                    del self.jobs[key]
+            for key, (camera, target) in wanted.items():
+                job = self.jobs.get(key)
+                if job is None:
+                    job = RecordJob(camera, settings, target)
+                    self.jobs[key] = job
+                else:
+                    job.update(camera, settings, target)
+                if self.force_stop or self.disk_blocked or target.mode == "off":
+                    job.stop()
+                else:
+                    job.start_continuous_if_needed()
 
     def on_frame(self, camera_id: str, frame) -> list[str]:
         fired: list[str] = []
-        for job in list(self.jobs.values()):
-            if job.target.camera_id != camera_id:
-                continue
+        with self._jobs_lock:
+            jobs = [job for job in self.jobs.values() if job.target.camera_id == camera_id]
+        for job in jobs:
             for key in job.on_frame(frame):
                 if key not in fired:
                     fired.append(key)
         return fired
 
     def is_recording(self, camera_id: str) -> bool:
-        return any(job.recording for job in self.jobs.values() if job.target.camera_id == camera_id)
+        with self._jobs_lock:
+            return any(job.recording for job in self.jobs.values() if job.target.camera_id == camera_id)
 
     def channel_is_recording(self, camera_id: str, channel_index: int) -> bool:
-        channel_job = self.jobs.get(f"{camera_id}:{channel_index}")
-        if channel_job is not None:
-            return channel_job.recording
-        whole = self.jobs.get(camera_id)
-        return bool(whole and whole.recording)
+        with self._jobs_lock:
+            channel_job = self.jobs.get(f"{camera_id}:{channel_index}")
+            if channel_job is not None:
+                return channel_job.recording
+            whole = self.jobs.get(camera_id)
+            return bool(whole and whole.recording)
 
     def _loop(self) -> None:
         last_cleanup = 0.0
         while not self._stop.is_set():
-            for job in list(self.jobs.values()):
+            with self._jobs_lock:
+                jobs = list(self.jobs.values())
+            for job in jobs:
                 try:
                     job.poll()
                 except Exception:
@@ -437,12 +445,16 @@ class RecorderService:
             if not self.disk_blocked:
                 log.warning("Свободно %.2f ГБ, запись остановлена до освобождения места", free)
             self.disk_blocked = True
-            for job in list(self.jobs.values()):
+            with self._jobs_lock:
+                jobs = list(self.jobs.values())
+            for job in jobs:
                 job.stop()
             return
         if self.disk_blocked:
             log.info("Свободное место восстановлено, запись продолжается")
             self.disk_blocked = False
-            for job in list(self.jobs.values()):
+            with self._jobs_lock:
+                jobs = list(self.jobs.values())
+            for job in jobs:
                 if job.mode != "off":
                     job.start_continuous_if_needed()

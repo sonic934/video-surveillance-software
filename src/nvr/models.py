@@ -308,6 +308,7 @@ class AppSettings:
     auto_connect: bool = True
     check_updates: bool = True
     show_tile_timestamp: bool = False
+    raise_process_priority: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -320,6 +321,7 @@ class AppSettings:
             "auto_connect": self.auto_connect,
             "check_updates": self.check_updates,
             "show_tile_timestamp": self.show_tile_timestamp,
+            "raise_process_priority": self.raise_process_priority,
         }
 
     @classmethod
@@ -339,6 +341,7 @@ class AppSettings:
             auto_connect=bool(data.get("auto_connect", True)),
             check_updates=bool(data.get("check_updates", True)),
             show_tile_timestamp=bool(data.get("show_tile_timestamp", False)),
+            raise_process_priority=bool(data.get("raise_process_priority", False)),
         )
 
 

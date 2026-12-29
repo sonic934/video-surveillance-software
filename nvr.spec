@@ -19,6 +19,8 @@ hiddenimports = [
     "nvr.ui.main_window",
     "nvr.update",
     "cv2",
+    "av",
+    "av.codec.hwaccel",
     "numpy",
     "requests",
     "cryptography",
@@ -41,6 +43,10 @@ except Exception:
     pass
 
 binaries += collect_dynamic_libs("cv2")
+try:
+    binaries += collect_dynamic_libs("av")
+except Exception:
+    pass
 
 # Modules the UI never imports. The post-filter below drops any leftovers.
 EXCLUDES = [

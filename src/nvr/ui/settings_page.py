@@ -131,6 +131,11 @@ class SettingsPage(QWidget):
         layout.addWidget(snap_box)
 
         self.auto_connect = QCheckBox("Подключать камеры при запуске")
+        self.raise_priority = QCheckBox("Повышенный приоритет процесса")
+        self.raise_priority.setToolTip(
+            "Windows отдаёт программе чуть больше процессорного времени, "
+            "когда система загружена. Можно не включать."
+        )
         self.show_timestamp = QCheckBox("Показывать время поверх видео")
         self.show_timestamp.setToolTip(
             "Многие камеры сами рисуют дату и время на кадре. "
@@ -139,6 +144,7 @@ class SettingsPage(QWidget):
         view_box = QGroupBox("Просмотр")
         view_layout = QVBoxLayout(view_box)
         view_layout.addWidget(self.auto_connect)
+        view_layout.addWidget(self.raise_priority)
         view_layout.addWidget(self.show_timestamp)
         view_layout.addWidget(_hint("Метка времени программы выключена, если камера уже рисует свою."))
         layout.addWidget(view_box)
@@ -177,6 +183,7 @@ class SettingsPage(QWidget):
         self.auto_connect.setChecked(settings.auto_connect)
         self.check_updates.setChecked(settings.check_updates)
         self.show_timestamp.setChecked(settings.show_tile_timestamp)
+        self.raise_priority.setChecked(settings.raise_process_priority)
 
     def apply_to(self, settings: AppSettings) -> AppSettings:
         settings.recording.mode = str(self.mode.currentData())
@@ -191,6 +198,7 @@ class SettingsPage(QWidget):
         settings.auto_connect = self.auto_connect.isChecked()
         settings.check_updates = self.check_updates.isChecked()
         settings.show_tile_timestamp = self.show_timestamp.isChecked()
+        settings.raise_process_priority = self.raise_priority.isChecked()
         return settings
 
     def refresh_usage(self, storage_path: str, quota_gb: float) -> None:

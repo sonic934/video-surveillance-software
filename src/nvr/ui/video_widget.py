@@ -10,17 +10,18 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 
-def ndarray_to_qimage(frame: np.ndarray) -> QImage:
+def ndarray_to_qimage(frame: np.ndarray, *, rgb: bool = False) -> QImage:
     if frame is None or frame.size == 0:
         return QImage()
     if frame.ndim == 2:
         height, width = frame.shape
         image = QImage(frame.data, width, height, width, QImage.Format.Format_Grayscale8)
         return image.copy()
-    rgb = np.ascontiguousarray(frame[:, :, ::-1])
-    height, width, _ = rgb.shape
+    source = frame if rgb else frame[:, :, ::-1]
+    contiguous = np.ascontiguousarray(source)
+    height, width, _ = contiguous.shape
     bytes_per_line = 3 * width
-    image = QImage(rgb.data, width, height, bytes_per_line, QImage.Format.Format_RGB888)
+    image = QImage(contiguous.data, width, height, bytes_per_line, QImage.Format.Format_RGB888)
     return image.copy()
 
 
@@ -45,9 +46,19 @@ class VideoWidget(QWidget):
         self.setMouseTracking(True)
 
     def set_frame(self, frame: np.ndarray | None) -> None:
-        if frame is None:
+        self._show_image(ndarray_to_qimage(frame) if frame is not None else QImage())
+
+    def set_rgb_frame(self, frame: np.ndarray | None) -> None:
+        """Кадр уже обрезан, уменьшен и переведён в RGB рабочим потоком."""
+        self._show_image(ndarray_to_qimage(frame, rgb=True) if frame is not None else QImage())
+
+    def set_ready_image(self, image: QImage | None) -> None:
+        """Готовый кадр размера плитки. GUI только создаёт pixmap и рисует."""
+        if image is None or image.isNull():
             return
-        image = ndarray_to_qimage(frame)
+        self._show_image(image)
+
+    def _show_image(self, image: QImage) -> None:
         if image.isNull():
             return
         self._pixmap = QPixmap.fromImage(image)
@@ -63,14 +74,16 @@ class VideoWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.fillRect(self.rect(), QColor("#0d1014"))
         if self._pixmap and not self._pixmap.isNull():
-            scaled = self._pixmap.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x = (self.width() - scaled.width()) // 2
-            y = (self.height() - scaled.height()) // 2
-            painter.drawPixmap(x, y, scaled)
+            pixmap = self._pixmap
+            if pixmap.width() != self.width() or pixmap.height() != self.height():
+                pixmap = pixmap.scaled(
+                    self.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.FastTransformation,
+                )
+            x = (self.width() - pixmap.width()) // 2
+            y = (self.height() - pixmap.height()) // 2
+            painter.drawPixmap(x, y, pixmap)
         else:
             painter.setPen(QColor("#8b929c"))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.status or "Нет сигнала")

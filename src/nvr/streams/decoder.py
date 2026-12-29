@@ -48,10 +48,9 @@ class StreamDecoder:
         return self._status
 
     def latest_frame(self) -> np.ndarray | None:
+        """Последний кадр. Массив только для чтения: декодер его больше не меняет."""
         with self._lock:
-            if self._latest is None:
-                return None
-            return self._latest.copy()
+            return self._latest
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -74,8 +73,13 @@ class StreamDecoder:
             except Exception:
                 log.exception("Ошибка обработчика статуса потока")
 
-    def _open(self) -> cv2.VideoCapture | None:
+    def _open(self):
         url = self.url
+        live = str(url).lower().startswith(("rtsp://", "http://", "https://"))
+        if live:
+            capture = _open_hw_capture(url)
+            if capture is not None:
+                return capture
         capture = open_capture(url)
         if not capture.isOpened():
             capture.release()
@@ -84,6 +88,7 @@ class StreamDecoder:
             capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         except Exception:
             pass
+        log.info("Поток %s: программное декодирование", self.name)
         return capture
 
     def _run(self) -> None:
@@ -110,11 +115,12 @@ class StreamDecoder:
                             last_ok = time.time()
                             self.frames += 1
                             self.last_frame_ts = last_ok
+                            stored = frame.copy()
                             with self._lock:
-                                self._latest = frame
+                                self._latest = stored
                             if self.on_frame:
                                 try:
-                                    self.on_frame(frame)
+                                    self.on_frame(stored)
                                 except Exception:
                                     log.exception("Ошибка обработчика кадра %s", self.name)
                             time.sleep(0.08)
@@ -141,3 +147,94 @@ class StreamDecoder:
                 self._set_status("reconnecting")
                 self._stop.wait(self.reconnect_delay)
         self._set_status("stopped")
+
+
+class _HwCapture:
+    """Обёртка аппаратного декодера PyAV с тем же read(), что у VideoCapture."""
+
+    def __init__(self, container, device: str) -> None:
+        self._container = container
+        self._frames = container.decode(video=0)
+        self.device = device
+        self._opened = True
+        self._pending = None
+
+    def isOpened(self) -> bool:  # noqa: N802
+        return self._opened
+
+    def read(self):
+        if not self._opened:
+            return False, None
+        if self._pending is not None:
+            frame = self._pending
+            self._pending = None
+            return True, frame
+        try:
+            frame = next(self._frames)
+        except StopIteration:
+            return False, None
+        except Exception:
+            log.exception("Аппаратный декодер %s остановился", self.device)
+            return False, None
+        return True, frame.to_ndarray(format="bgr24")
+
+    def set(self, *_args) -> bool:
+        return False
+
+    def release(self) -> None:
+        self._opened = False
+        try:
+            self._container.close()
+        except Exception:
+            pass
+
+
+def _open_hw_capture(url: str):
+    """d3d11va, затем dxva2. При ошибке вызывающий код открывает программный декодер."""
+    try:
+        import av
+        from av.codec.hwaccel import HWAccel
+    except Exception:
+        av = None
+        HWAccel = None
+    options = {"rtsp_transport": "tcp", "stimeout": "5000000", "rw_timeout": "5000000"}
+    if av is not None and HWAccel is not None:
+        for device in ("d3d11va", "dxva2"):
+            container = None
+            try:
+                hwaccel = HWAccel(device_type=device, allow_software_fallback=False)
+                container = av.open(url, options=options, hwaccel=hwaccel, timeout=5.0)
+                capture = _HwCapture(container, device)
+                ok, frame = capture.read()
+                if not ok or frame is None:
+                    capture.release()
+                    continue
+                capture._pending = frame
+                log.info("Поток: аппаратное декодирование %s", device)
+                return capture
+            except Exception as exc:
+                log.info("Поток: %s недоступен (%s)", device, exc)
+                if container is not None:
+                    try:
+                        container.close()
+                    except Exception:
+                        pass
+    try:
+        params = [
+            cv2.CAP_PROP_HW_ACCELERATION,
+            cv2.VIDEO_ACCELERATION_D3D11,
+        ]
+        capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+        if capture.isOpened():
+            accel = capture.get(cv2.CAP_PROP_HW_ACCELERATION)
+            if accel and accel != cv2.VIDEO_ACCELERATION_NONE:
+                log.info("Поток: OpenCV аппаратное декодирование, режим %s", int(accel))
+                try:
+                    capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                except Exception:
+                    pass
+                return capture
+        capture.release()
+    except Exception as exc:
+        log.info("Поток: OpenCV hwaccel недоступен (%s)", exc)
+    return None

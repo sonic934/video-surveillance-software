@@ -38,9 +38,10 @@ from nvr.onvif.client import OnvifClient, OnvifError
 from nvr.recorder.recorder import RecorderService
 from nvr.streams.crop import crop_frame
 from nvr.streams.manager import StreamManager, channel_quality, needed_qualities
+from nvr.streams.presenter import LivePresenter, TileTarget
 from nvr.paths import default_snapshot_dir
 from nvr.recorder.storage import archive_usage_gb
-from nvr.sysinfo import cpu_percent, process_ram_mb
+from nvr.sysinfo import apply_process_priority, cpu_percent, process_ram_mb
 from nvr.ui.camera_dialog import CameraDialog
 from nvr.ui.camera_tree import CameraTree
 from nvr.ui.devices_page import DevicesPage
@@ -107,6 +108,7 @@ class MainWindow(QMainWindow):
         self.resize(1280, 760)
         self.streams = StreamManager()
         self.recorder = RecorderService(settings.recording)
+        self.presenter = LivePresenter(self.streams, self.recorder)
         self.bridge = FrameBridge()
         self.bridge.statusReady.connect(self._on_status_ui)
         self.selected_channel_key = settings.selected_channel_key
@@ -150,7 +152,7 @@ class MainWindow(QMainWindow):
         self.stats_timer.start(1000)
         self.frame_timer = QTimer(self)
         self.frame_timer.timeout.connect(self._poll_frames)
-        self.frame_timer.start(80)
+        self.frame_timer.start(40)
         cpu_percent()
         self._refresh_all()
 
@@ -160,6 +162,8 @@ class MainWindow(QMainWindow):
             return
         self._runtime_started = True
         self.recorder.start()
+        self.presenter.start()
+        apply_process_priority(self.settings.raise_process_priority)
         if self.settings.auto_connect or self.demo:
             self._start_streams()
         self._update_stats()
@@ -384,49 +388,69 @@ class MainWindow(QMainWindow):
         self.bridge.statusReady.emit(camera_id, status)
 
     def _poll_frames(self) -> None:
-        if self.stack.currentIndex() != 0:
+        live = self.stack.currentIndex() == 0
+        self._publish_tile_targets(live)
+        now = datetime.now().timestamp()
+        for key in self.presenter.take_motion():
+            self.motion_flags[key] = now + 2.0
+        if not live:
             return
         for camera in self.settings.cameras:
-            stream = self.streams.get(camera.id)
-            if stream is None:
+            self._render_camera_frame(camera)
+
+    def _publish_tile_targets(self, live: bool) -> None:
+        if not live:
+            self.presenter.set_targets([])
+            return
+        targets: list[TileTarget] = []
+        enlarged = self.grid.enlarged_key
+        for camera in self.settings.cameras:
+            if not camera.enabled:
                 continue
-            motion_frame = stream.latest_frame("main")
-            if motion_frame is None:
-                motion_frame = stream.latest_frame("sub")
-            if motion_frame is None:
-                motion_frame = stream.latest_frame()
-            if motion_frame is not None:
-                self._note_motion(camera, motion_frame)
-            self._render_camera_frame(camera, stream)
+            for channel in camera.channels():
+                tile = self.grid.tile(channel.key)
+                if tile is None:
+                    continue
+                targets.append(
+                    TileTarget(
+                        key=channel.key,
+                        camera_id=camera.id,
+                        crop=channel.crop,
+                        quality=channel_quality(channel.stream or STREAM_AUTO, enlarged == channel.key),
+                        width=max(1, tile.width()),
+                        height=max(1, tile.height()),
+                        enlarged=enlarged == channel.key,
+                    )
+                )
+        self.presenter.set_targets(targets)
 
-    def _note_motion(self, camera: Camera, frame) -> None:
-        fired = self.recorder.on_frame(camera.id, frame)
-        now = datetime.now().timestamp()
-        for key in fired:
-            self.motion_flags[key] = now + 2.0
-
-    def _render_camera_frame(self, camera: Camera, stream) -> None:
+    def _render_camera_frame(self, camera: Camera) -> None:
         now = datetime.now().timestamp()
         for channel in camera.channels():
             tile = self.grid.tile(channel.key)
             if tile is None:
                 continue
-            quality = channel_quality(channel.stream or STREAM_AUTO, self.grid.enlarged_key == channel.key)
-            frame = stream.latest_frame(quality)
-            if frame is None:
-                frame = stream.latest_frame()
-            if frame is None:
-                continue
-            cropped = crop_frame(frame, channel.crop)
-            tile.title = channel.name
+            image = self.presenter.take_image(channel.key)
             recording = self.recorder.channel_is_recording(camera.id, channel.index)
             if self.demo and channel_record_mode(camera, channel.index, self.settings.recording.mode) == "continuous":
                 recording = True
+            motion = self.motion_flags.get(channel.key, 0) > now
+            flags_changed = (
+                tile.title != channel.name
+                or tile.recording != recording
+                or tile.motion != motion
+                or tile.status != ""
+                or tile.show_timestamp != self.settings.show_tile_timestamp
+            )
+            tile.title = channel.name
             tile.recording = recording
-            tile.motion = self.motion_flags.get(channel.key, 0) > now
+            tile.motion = motion
             tile.status = ""
             tile.show_timestamp = self.settings.show_tile_timestamp
-            tile.set_frame(cropped)
+            if image is not None:
+                tile.set_ready_image(image)
+            elif flags_changed:
+                tile.update()
 
     def _on_status_ui(self, camera_id: str, status: str) -> None:
         self.tree.set_status(camera_id, status)
@@ -713,6 +737,7 @@ class MainWindow(QMainWindow):
         if self.settings.recording.mode != "off":
             self._record_mode_before_stop = self.settings.recording.mode
         self._persist()
+        apply_process_priority(self.settings.raise_process_priority)
         self.recorder.sync(self.settings.cameras, self.settings.recording)
         self._sync_record_button()
         self.recorder.enforce_storage()
@@ -990,6 +1015,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._persist()
         self.playback.stop()
+        self.presenter.stop()
         self.streams.stop_all()
         self.recorder.shutdown()
         super().closeEvent(event)

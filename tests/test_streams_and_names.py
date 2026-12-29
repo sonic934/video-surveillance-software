@@ -26,6 +26,8 @@ def test_split_camera_opens_each_distinct_stream_once():
     assert needed_qualities(camera, "", visible) == {STREAM_SUB, STREAM_MAIN}
     camera.channel_streams = [STREAM_AUTO, STREAM_AUTO]
     assert needed_qualities(camera, "cam:1", {"cam:1"}) == {STREAM_MAIN}
+    camera.channel_streams = [STREAM_MAIN, STREAM_MAIN]
+    assert needed_qualities(camera, "", visible) == {STREAM_MAIN}
 
 
 def test_same_url_is_one_decoder_slot():

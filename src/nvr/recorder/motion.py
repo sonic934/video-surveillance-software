@@ -32,10 +32,14 @@ class MotionDetector:
     def update(self, frame: np.ndarray, crop: CropRect | None = None) -> bool:
         if frame is None or frame.size == 0:
             return False
-        region = crop_frame(frame, crop) if crop is not None else frame
-        gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY) if region.ndim == 3 else region
-        gray = cv2.GaussianBlur(gray, (5, 5), 0)
-        small = cv2.resize(gray, (160, 90), interpolation=cv2.INTER_AREA)
+        # Сначала уменьшаем весь кадр: детекция не должна трогать полное разрешение.
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        preview = cv2.resize(gray, (320, 180), interpolation=cv2.INTER_AREA)
+        region = crop_frame(preview, crop) if crop is not None else preview
+        if region is None or region.size == 0:
+            return False
+        blurred = cv2.GaussianBlur(region, (5, 5), 0)
+        small = cv2.resize(blurred, (160, 90), interpolation=cv2.INTER_AREA)
         if self._prev is None or self._prev.shape != small.shape:
             self._prev = small
             return False

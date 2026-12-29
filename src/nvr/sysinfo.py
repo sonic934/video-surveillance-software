@@ -15,6 +15,21 @@ _last_wall = None
 _ram_error_logged = False
 
 
+def apply_process_priority(enabled: bool) -> None:
+    """Необязательный AboveNormal на Windows. На других системах ничего не делает."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        above_normal = 0x00008000
+        normal = 0x00000020
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        ctypes.windll.kernel32.SetPriorityClass(handle, above_normal if enabled else normal)
+    except Exception:
+        log.exception("Не удалось изменить приоритет процесса")
+
+
 def process_ram_mb() -> float:
     """Рабочий набор текущего процесса, в мегабайтах."""
     if sys.platform == "win32":
