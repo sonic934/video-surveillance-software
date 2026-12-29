@@ -37,6 +37,32 @@ DirExistsWarning=no
 Uninstallable=yes
 ; Пользовательские настройки и записи лежат вне каталога установки и не удаляются.
 
+[Code]
+function WaitForAppExit(): Boolean;
+var
+  Waited: Integer;
+begin
+  { /SUPPRESSMSGBOXES turns the AppMutex Retry/Cancel prompt into Cancel.
+    Wait here, before that check, so a silent update can close the app. }
+  Waited := 0;
+  while CheckForMutexes('Local\OnvifNvr.SingleInstance') and (Waited < 120) do
+  begin
+    Sleep(500);
+    Waited := Waited + 1;
+  end;
+  Result := not CheckForMutexes('Local\OnvifNvr.SingleInstance');
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := WaitForAppExit();
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := WaitForAppExit();
+end;
+
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 

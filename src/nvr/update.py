@@ -234,7 +234,7 @@ def installer_command(setup_path: Path, log_path: Path | None = None) -> list[st
 
 
 def launch_installer(setup_path: Path) -> list[str]:
-    """Запускает скачанный установщик тихо. Он сам закроет программу и откроет новую версию."""
+    """Запускает скачанный установщик тихо. Он ждёт выхода программы и открывает новую версию."""
     setup_path = Path(setup_path)
     log.info("Обновление: установщик %s", setup_path)
     if not setup_path.is_file() or setup_path.stat().st_size <= 0:

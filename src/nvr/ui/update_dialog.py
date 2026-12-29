@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QLabel,
@@ -123,9 +124,12 @@ def offer_update(parent: QWidget, release: ReleaseInfo) -> bool:
             log.exception("Не удалось установить обновление")
             QMessageBox.warning(parent, "Обновление", f"Не удалось установить обновление: {exc}")
             return
-        log.info("Установщик обновления запущен, программа закрывается")
-        QMessageBox.information(parent, "Обновление", "Программа закроется, установщик обновит её и запустит снова.")
-        parent.window().close()
+        log.info("Установщик обновления запущен, программа закрывается сразу, без диалога")
+        window = parent.window()
+        window.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def on_fail(message: str) -> None:
         progress.close()

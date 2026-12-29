@@ -55,6 +55,16 @@ def test_sha256_file_formats(tmp_path):
     assert len(file_sha256(sample)) == 64
 
 
+def test_installer_waits_for_running_app_mutex():
+    script = (Path(__file__).resolve().parents[1] / "installer" / "OnvifNvr.iss").read_text(encoding="utf-8")
+    assert "AppMutex=Local\\OnvifNvr.SingleInstance" in script
+    assert "CheckForMutexes('Local\\OnvifNvr.SingleInstance')" in script
+    assert "function InitializeSetup()" in script
+    run_line = next(line for line in script.splitlines() if line.startswith("Filename:") and "MyAppExeName" in line)
+    assert "postinstall" in run_line
+    assert "skipifsilent" not in run_line.lower()
+
+
 def test_installer_command_is_silent_and_closes_app(tmp_path):
     setup = tmp_path / "Даниил" / "OnvifNvr-Setup-1.0.4.exe"
     log_path = tmp_path / "Даниил" / "setup-update.log"
