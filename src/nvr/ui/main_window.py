@@ -991,6 +991,12 @@ class MainWindow(QMainWindow):
         if not self._require(PERM_SETTINGS):
             return
         self.settings_page.apply_to(self.settings)
+        notify = dict(self.settings.notify or {})
+        keep = dict(getattr(self.settings, "_notify_keep", {}) or {})
+        for key in ("telegram_token", "vk_token"):
+            if str(notify.get(key) or ""):
+                keep.pop(key, None)
+        self.settings._notify_keep = keep
         self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
         self._sync_remote()
         self.recorder.force_stop = self.settings.recording.mode == "off"
