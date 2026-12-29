@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -32,6 +33,23 @@ from nvr.recorder.storage import EMERGENCY_FREE_GB, archive_usage_bytes, format_
 from nvr.ui import strings as S
 from nvr.update import GITHUB_OWNER, GITHUB_REPO
 from nvr.users import delete_user, load_users, upsert_user
+
+
+def _qr_pixmap(payload: str) -> QPixmap:
+    try:
+        import qrcode
+    except ImportError:
+        return QPixmap()
+    qr = qrcode.QRCode(border=2, box_size=4)
+    qr.add_data(payload)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    size = len(matrix)
+    image = QImage(size, size, QImage.Format.Format_RGB32)
+    for y, row in enumerate(matrix):
+        for x, dark in enumerate(row):
+            image.setPixel(x, y, 0xFF111111 if dark else 0xFFFFFFFF)
+    return QPixmap.fromImage(image).scaled(140, 140, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
 
 
 def _hint(text: str) -> QLabel:
@@ -204,6 +222,27 @@ class SettingsPage(QWidget):
         snap_form.addRow(_hint("Снимок сохраняет выбранный канал, в том числе половину двухлинзовой камеры."))
         layout.addWidget(snap_box)
 
+        remote_box = QGroupBox("Телефон")
+        remote_form = QFormLayout(remote_box)
+        self.remote_enabled = QCheckBox("Сервер для телефона в локальной сети")
+        self.remote_port = QSpinBox()
+        self.remote_port.setRange(1024, 65535)
+        self.remote_pair = QLabel("")
+        self.remote_pair.setWordWrap(True)
+        self.remote_qr = QLabel("")
+        self.remote_qr.setMinimumHeight(140)
+        remote_form.addRow(self.remote_enabled)
+        remote_form.addRow("Порт", self.remote_port)
+        remote_form.addRow("Сопряжение", self.remote_pair)
+        remote_form.addRow(self.remote_qr)
+        remote_form.addRow(
+            _hint(
+                "Сервер слушает локальную сеть. Для доступа извне используйте VPN или проброс порта на роутере. "
+                "Облачного посредника нет. Вход — код сопряжения и пользователь программы."
+            )
+        )
+        layout.addWidget(remote_box)
+
         self.auto_connect = QCheckBox("Подключать камеры при запуске")
         self.autostart = QCheckBox("Запускать вместе с Windows")
         self.autostart.setToolTip(
@@ -335,6 +374,9 @@ class SettingsPage(QWidget):
         self.check_updates.setChecked(settings.check_updates)
         self.show_timestamp.setChecked(settings.show_tile_timestamp)
         self.raise_priority.setChecked(settings.raise_process_priority)
+        self.remote_enabled.setChecked(settings.remote_enabled)
+        self.remote_port.setValue(int(settings.remote_port or 8765))
+        self.show_pairing(settings.remote_token, settings.remote_port)
 
     def apply_to(self, settings: AppSettings) -> AppSettings:
         settings.recording.mode = str(self.mode.currentData())
@@ -369,7 +411,20 @@ class SettingsPage(QWidget):
         settings.check_updates = self.check_updates.isChecked()
         settings.show_tile_timestamp = self.show_timestamp.isChecked()
         settings.raise_process_priority = self.raise_priority.isChecked()
+        settings.remote_enabled = self.remote_enabled.isChecked()
+        settings.remote_port = int(self.remote_port.value())
         return settings
+
+    def show_pairing(self, token: str, port: int) -> None:
+        from nvr.remote import lan_ip, pairing_payload
+
+        if not token:
+            self.remote_pair.setText("Код появится после сохранения настроек.")
+            self.remote_qr.clear()
+            return
+        payload = pairing_payload(lan_ip(), int(port), token)
+        self.remote_pair.setText(payload)
+        self.remote_qr.setPixmap(_qr_pixmap(payload))
 
     def set_cameras(self, cameras) -> None:
         self._notify_cameras = list(cameras or [])

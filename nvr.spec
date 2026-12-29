@@ -26,6 +26,8 @@ hiddenimports = [
     "nvr.update",
     "nvr.detect.objects",
     "nvr.events",
+    "nvr.remote",
+    "qrcode",
     "cv2",
     "av",
     "av.codec.hwaccel",

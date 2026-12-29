@@ -120,3 +120,31 @@ def make_event(camera_id: str, channel_key: str, channel_name: str, kind: str, c
         kind=kind,
         confidence=confidence,
     )
+
+
+def event_id(event: DetectEvent) -> str:
+    stamp = event.at.replace(":", "").replace("-", "")
+    channel = event.channel_key.replace(":", "-")
+    return f"{stamp}_{channel}_{event.kind}"
+
+
+def save_event_snapshot(event: DetectEvent, frame, crop=None) -> DetectEvent:
+    if frame is None:
+        return event
+    try:
+        import cv2
+
+        from nvr.streams.crop import crop_frame
+
+        region = crop_frame(frame, crop)
+        ok, encoded = cv2.imencode(".jpg", region)
+        if not ok:
+            return event
+        folder = app_data_dir() / "event-snaps"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{event_id(event)}.jpg"
+        path.write_bytes(encoded.tobytes())
+        event.snapshot = str(path)
+    except Exception:
+        log.exception("Не удалось сохранить снимок события")
+    return event
