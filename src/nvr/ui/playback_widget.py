@@ -254,15 +254,28 @@ class TimelineWidget(QWidget):
         painter.setPen(QColor("#8ea4bb"))
         step = 2 if self.view_hours > 6 else 1 if self.view_hours > 2 else 0.25
         hour = self.view_start
+        ticks: list[tuple[int, str]] = []
         while hour <= self.view_start + self.view_hours + 0.001:
             x = left + int(width * (hour - self.view_start) / self.view_hours)
             painter.setPen(QColor("#243244"))
             painter.drawLine(x, 22, x, self.height() - 8)
-            painter.setPen(QColor("#c5d4e4"))
             total_min = int(round(hour * 60))
-            label = f"{total_min // 60:02d}:{total_min % 60:02d}"
-            painter.drawText(x - 16, 16, label)
+            ticks.append((x, f"{total_min // 60:02d}:{total_min % 60:02d}"))
             hour += step
+        painter.setPen(QColor("#c5d4e4"))
+        drawn: list[tuple[int, int]] = []
+        order = list(range(len(ticks)))
+        if len(order) > 2:
+            order = [0, len(ticks) - 1, *range(1, len(ticks) - 1)]
+        for index in order:
+            x, label = ticks[index]
+            text_w = painter.fontMetrics().horizontalAdvance(label)
+            text_x = min(max(4, x - text_w // 2), max(4, self.width() - text_w - 4))
+            text_r = text_x + text_w
+            if any(text_x < right + 8 and text_r > left_x - 8 for left_x, right in drawn):
+                continue
+            painter.drawText(text_x, 16, label)
+            drawn.append((text_x, text_r))
         row_h = 26
         for index, (name, segments) in enumerate(self.rows):
             y = 28 + index * row_h
@@ -385,8 +398,8 @@ class PlaybackWidget(QWidget):
         transport_bar = QWidget()
         transport_bar.setObjectName("TransportBar")
         transport = QHBoxLayout(transport_bar)
-        transport.setContentsMargins(12, 8, 12, 8)
-        transport.setSpacing(8)
+        transport.setContentsMargins(6, 6, 6, 6)
+        transport.setSpacing(4)
         self.speed_box = QComboBox()
         for label, value in (("½×", 0.5), ("1×", 1.0), ("2×", 2.0), ("4×", 4.0), ("8×", 8.0)):
             self.speed_box.addItem(label, value)
@@ -400,7 +413,7 @@ class PlaybackWidget(QWidget):
         self.btn_play = QPushButton()
         self.btn_play.setObjectName("PlayButton")
         self.btn_play.setToolTip("Пуск")
-        self.btn_play.setFixedSize(48, 48)
+        self.btn_play.setFixedSize(44, 44)
         set_button_icon(self.btn_play, "play", "#22d3ee", 24)
         self.btn_forward = self._icon_button("forward", "Вперёд")
         self.btn_next = self._icon_button("next", "Кадр вперёд")
@@ -418,6 +431,7 @@ class PlaybackWidget(QWidget):
             transport.addWidget(btn)
         self.sync_box = QCheckBox("Синхронно")
         self.sync_box.setChecked(True)
+        self.sync_box.setMinimumWidth(124)
         self.sync_box.toggled.connect(self._sync_changed)
         transport.addWidget(self.sync_box)
         transport.addStretch(1)
@@ -425,6 +439,7 @@ class PlaybackWidget(QWidget):
         for size in (1, 4, 9, 16):
             self.grid_box.addItem(f"Сетка {size}", size)
         self.grid_box.setCurrentIndex(1)
+        self.grid_box.setMinimumWidth(100)
         self.grid_box.currentIndexChanged.connect(self._layout_changed)
         transport.addWidget(self.grid_box)
         center.addWidget(transport_bar)
@@ -512,7 +527,7 @@ class PlaybackWidget(QWidget):
         btn = QPushButton()
         btn.setObjectName("TransportButton")
         btn.setToolTip(tip)
-        btn.setFixedSize(36, 36)
+        btn.setFixedSize(32, 32)
         set_button_icon(btn, name, "#d7faff", 18)
         return btn
 

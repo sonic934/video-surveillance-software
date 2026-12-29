@@ -139,20 +139,20 @@ QWidget#TransportBar {
 QPushButton#PlayButton {
     background: #08343c;
     border: 2px solid #22d3ee;
-    border-radius: 24px;
-    min-width: 48px;
-    max-width: 48px;
-    min-height: 48px;
-    max-height: 48px;
+    border-radius: 22px;
+    min-width: 44px;
+    max-width: 44px;
+    min-height: 44px;
+    max-height: 44px;
     padding: 0;
 }
 QPushButton#TransportButton {
     background: #151c27;
     border: 1px solid #2a4258;
-    border-radius: 18px;
-    min-width: 36px;
-    min-height: 36px;
-    padding: 4px;
+    border-radius: 16px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 2px;
 }
 QPushButton#PtzRound {
     background: #121a24;
