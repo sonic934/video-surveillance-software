@@ -23,6 +23,9 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONPATH: src
         run: pytest -q
+      - name: Fetch detection model
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1
       - name: Build onedir
         run: pyinstaller --noconfirm --clean nvr.spec
       - name: Install Inno Setup

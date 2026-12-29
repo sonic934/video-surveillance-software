@@ -122,6 +122,28 @@ class SettingsPage(QWidget):
         motion_form.addRow(_hint("Порог сравнивает соседние кадры. Дозапись продолжает файл после окончания движения."))
         layout.addWidget(motion_box)
 
+        self.smart_detect = QCheckBox("Искать людей и транспорт, а не любое движение")
+        self.detect_person = QCheckBox("Люди")
+        self.detect_vehicle = QCheckBox("Транспорт")
+        self.detect_confidence = QDoubleSpinBox()
+        self.detect_confidence.setRange(0.10, 0.95)
+        self.detect_confidence.setSingleStep(0.05)
+        self.detect_confidence.setDecimals(2)
+        smart_box = QGroupBox("Умная детекция")
+        smart_form = QFormLayout(smart_box)
+        smart_form.addRow(self.smart_detect)
+        smart_form.addRow(self.detect_person)
+        smart_form.addRow(self.detect_vehicle)
+        smart_form.addRow("Порог уверенности", self.detect_confidence)
+        smart_form.addRow(
+            _hint(
+                "Сначала срабатывает движение, затем лёгкая модель YOLOv8n проверяет кадр на процессоре. "
+                "Для канала двухлинзовой камеры классы и зона задаются в карточке камеры. "
+                "Если модель не найдена, запись по движению работает как раньше."
+            )
+        )
+        layout.addWidget(smart_box)
+
         self.snapshots = QLineEdit()
         snap_browse = QPushButton("Обзор…")
         snap_browse.clicked.connect(self._browse_snap)
@@ -241,6 +263,10 @@ class SettingsPage(QWidget):
         self.container.setCurrentIndex(max(0, self.container.findData(rec.container)))
         self.threshold.setValue(float(rec.motion_threshold))
         self.post.setValue(int(rec.motion_post_seconds))
+        self.smart_detect.setChecked(rec.smart_detect)
+        self.detect_person.setChecked(rec.detect_person)
+        self.detect_vehicle.setChecked(rec.detect_vehicle)
+        self.detect_confidence.setValue(float(rec.detect_confidence))
         self.snapshots.setText(settings.snapshot_path)
         self.auto_connect.setChecked(settings.auto_connect)
         self.autostart.setChecked(settings.autostart)
@@ -258,6 +284,10 @@ class SettingsPage(QWidget):
         settings.recording.container = str(self.container.currentData())
         settings.recording.motion_threshold = float(self.threshold.value())
         settings.recording.motion_post_seconds = int(self.post.value())
+        settings.recording.smart_detect = self.smart_detect.isChecked()
+        settings.recording.detect_person = self.detect_person.isChecked()
+        settings.recording.detect_vehicle = self.detect_vehicle.isChecked()
+        settings.recording.detect_confidence = float(self.detect_confidence.value())
         settings.snapshot_path = self.snapshots.text().strip()
         settings.auto_connect = self.auto_connect.isChecked()
         settings.autostart = self.autostart.isChecked()
