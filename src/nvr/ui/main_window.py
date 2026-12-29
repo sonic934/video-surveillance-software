@@ -714,36 +714,40 @@ class MainWindow(QMainWindow):
         self._start_streams()
 
     def take_snapshot(self) -> None:
+        try:
+            self._save_snapshot()
+        except Exception as exc:
+            log.exception("Снимок не сделан")
+            self.statusBar().showMessage(f"{S.SNAPSHOT_FAIL}: {exc}", 6000)
+
+    def _save_snapshot(self) -> None:
         camera, channel = self.channel_by_key(self.selected_channel_key)
-        if not camera or not channel:
+        if camera is None or channel is None:
             return
         stream = self.streams.get(camera.id)
         frame = None
-        if stream:
+        if stream is not None:
             quality = channel_quality(channel.stream or STREAM_AUTO, self.grid.enlarged_key == channel.key)
-            frame = stream.latest_frame(quality) or stream.latest_frame()
+            frame = stream.latest_frame(quality)
+            if frame is None:
+                frame = stream.latest_frame()
         if frame is None:
             reason = "Нет кадра выбранного канала"
             log.warning("Снимок не сделан: %s", reason)
-            QMessageBox.warning(self, S.SNAPSHOT, f"{S.SNAPSHOT_FAIL}. {reason}.")
+            self.statusBar().showMessage(f"{S.SNAPSHOT_FAIL}. {reason}.", 6000)
             return
         cropped = crop_frame(frame, channel.crop)
         if cropped is None or getattr(cropped, "size", 0) == 0:
             reason = "Не удалось вырезать кадр канала"
             log.warning("Снимок не сделан: %s", reason)
-            QMessageBox.warning(self, S.SNAPSHOT, f"{S.SNAPSHOT_FAIL}. {reason}.")
+            self.statusBar().showMessage(f"{S.SNAPSHOT_FAIL}. {reason}.", 6000)
             return
         folder = Path(self.settings.snapshot_path or default_snapshot_dir())
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in channel.name) or "camera"
         path = folder / f"{safe}_{stamp}.jpg"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            write_image(path, cropped)
-        except OSError as exc:
-            log.exception("Не удалось сохранить снимок %s", path)
-            QMessageBox.warning(self, S.SNAPSHOT, f"{S.SNAPSHOT_FAIL}. {exc}")
-            return
+        folder.mkdir(parents=True, exist_ok=True)
+        write_image(path, cropped)
         self.statusBar().showMessage(f"{S.SNAPSHOT_SAVED}: {path}", 6000)
 
     def toggle_record(self) -> None:

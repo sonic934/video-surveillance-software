@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -41,6 +42,8 @@ from nvr.models import Camera, VirtualChannel
 from nvr.paths import default_snapshot_dir
 from nvr.ui.icons import set_button_icon
 from nvr.ui.video_widget import VideoWidget
+
+log = logging.getLogger(__name__)
 
 KIND_COLORS = {
     KIND_CONTINUOUS: QColor("#22d3ee"),
@@ -763,18 +766,29 @@ class PlaybackWidget(QWidget):
         self.timeline.set_playhead(self.playhead)
 
     def take_snapshot(self) -> None:
-        if not self.cells:
-            return
-        cell = self.cells[min(self.selected_index, len(self.cells) - 1)]
-        frame = cell["player"].last_frame
-        if frame is None:
-            QMessageBox.warning(self, "Снимок", "Нет кадра для снимка.")
-            return
-        folder = Path(self.snapshot_dir)
-        folder.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        path = folder / f"архив_{stamp}.jpg"
-        write_image(path, frame)
+        try:
+            if not self.cells:
+                return
+            cell = self.cells[min(self.selected_index, len(self.cells) - 1)]
+            frame = cell["player"].last_frame
+            if frame is None:
+                self._snapshot_message("Нет кадра для снимка.")
+                return
+            folder = Path(self.snapshot_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            path = folder / f"архив_{stamp}.jpg"
+            write_image(path, frame)
+            self._snapshot_message(f"Снимок сохранён: {path}")
+        except Exception as exc:
+            log.exception("Снимок архива не сделан")
+            self._snapshot_message(f"Не удалось сохранить снимок: {exc}")
+
+    def _snapshot_message(self, text: str) -> None:
+        window = self.window()
+        bar = getattr(window, "statusBar", None)
+        if callable(bar):
+            bar().showMessage(text, 6000)
 
     def export_selected(self) -> None:
         if not self.cells:
