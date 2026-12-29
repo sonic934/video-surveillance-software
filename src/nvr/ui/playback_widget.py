@@ -724,6 +724,15 @@ class PlaybackWidget(QWidget):
                 tile.recording = cell["channel"].key in self._recording_keys
                 tile.update()
 
+    def open_moment(self, camera_id: str, channel_index: int, moment: datetime) -> None:
+        self.set_context(self.cameras or [], str(self.storage))
+        day = moment
+        self.calendar.setSelectedDate(QDate(day.year, day.month, day.day))
+        self.start_edit.setDateTime(QDateTime(QDate(day.year, day.month, day.day), QTime(0, 0, 0)))
+        self.end_edit.setDateTime(QDateTime(QDate(day.year, day.month, day.day), QTime(23, 59, 59)))
+        self.search()
+        self.seek(moment)
+
     def set_context(self, cameras: list[Camera], storage: str) -> None:
         self.cameras = cameras
         self.storage = Path(storage)

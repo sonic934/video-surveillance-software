@@ -115,6 +115,40 @@ class CropRect:
 
 
 @dataclass
+class VisitLine:
+    """Линия прохода в долях кадра канала: две точки от 0 до 1."""
+
+    x1: float = 0.1
+    y1: float = 0.5
+    x2: float = 0.9
+    y2: float = 0.5
+    inside_positive: bool = True
+
+    def valid(self) -> bool:
+        return abs(self.x2 - self.x1) + abs(self.y2 - self.y1) > 0.02
+
+    def clamp(self) -> "VisitLine":
+        def unit(value: float) -> float:
+            return min(1.0, max(0.0, float(value)))
+
+        return VisitLine(unit(self.x1), unit(self.y1), unit(self.x2), unit(self.y2), bool(self.inside_positive))
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self.clamp())
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "VisitLine":
+        data = data or {}
+        return cls(
+            x1=float(data.get("x1", 0.1)),
+            y1=float(data.get("y1", 0.5)),
+            x2=float(data.get("x2", 0.9)),
+            y2=float(data.get("y2", 0.5)),
+            inside_positive=bool(data.get("inside_positive", True)),
+        ).clamp()
+
+
+@dataclass
 class VirtualChannel:
     camera_id: str
     index: int
@@ -159,6 +193,9 @@ class Camera:
     channel_detect_person: list[bool] = field(default_factory=list)
     channel_detect_vehicle: list[bool] = field(default_factory=list)
     channel_detect_zones: list[list[CropRect]] = field(default_factory=list)
+    channel_visit_enabled: list[bool] = field(default_factory=list)
+    channel_visit_lines: list[VisitLine] = field(default_factory=list)
+    channel_visit_zones: list[CropRect] = field(default_factory=list)
 
     def records_per_channel(self) -> bool:
         return self.split_mode != SPLIT_NONE and self.record_layout == RECORD_CHANNELS
@@ -170,6 +207,12 @@ class Camera:
         for group in self.channel_detect_zones:
             zones.append([z.to_dict() if isinstance(z, CropRect) else z for z in group])
         data["channel_detect_zones"] = zones
+        data["channel_visit_lines"] = [
+            line.to_dict() if isinstance(line, VisitLine) else line for line in self.channel_visit_lines
+        ]
+        data["channel_visit_zones"] = [
+            zone.to_dict() if isinstance(zone, CropRect) else zone for zone in self.channel_visit_zones
+        ]
         return data
 
     @classmethod
@@ -186,6 +229,9 @@ class Camera:
         detect_person = list(filtered.pop("channel_detect_person", []) or [])
         detect_vehicle = list(filtered.pop("channel_detect_vehicle", []) or [])
         detect_zones_raw = list(filtered.pop("channel_detect_zones", []) or [])
+        visit_enabled = list(filtered.pop("channel_visit_enabled", []) or [])
+        visit_lines_raw = list(filtered.pop("channel_visit_lines", []) or [])
+        visit_zones_raw = list(filtered.pop("channel_visit_zones", []) or [])
         layout_missing = "record_layout" not in data
         try:
             camera = cls(**filtered)
@@ -213,6 +259,13 @@ class Camera:
             items = group if isinstance(group, list) else []
             zones.append([CropRect.from_dict(item) if isinstance(item, dict) else item for item in items])
         camera.channel_detect_zones = zones
+        camera.channel_visit_enabled = [bool(item) for item in visit_enabled]
+        camera.channel_visit_lines = [
+            VisitLine.from_dict(item) if isinstance(item, dict) else item for item in visit_lines_raw
+        ]
+        camera.channel_visit_zones = [
+            CropRect.from_dict(item) if isinstance(item, dict) else item for item in visit_zones_raw
+        ]
         if camera.split_mode not in SPLIT_MODES:
             camera.split_mode = SPLIT_NONE
         if camera.record_layout not in RECORD_LAYOUTS:
@@ -312,6 +365,37 @@ def channel_detect_classes(camera: Camera, index: int, settings: RecordingSettin
     return classes
 
 
+def channel_visit_enabled(camera: Camera, index: int) -> bool:
+    flags = camera.channel_visit_enabled or []
+    if 0 <= index < len(flags):
+        return bool(flags[index])
+    return False
+
+
+def channel_visit_line(camera: Camera, index: int) -> VisitLine | None:
+    if not channel_visit_enabled(camera, index):
+        return None
+    lines = camera.channel_visit_lines or []
+    if 0 <= index < len(lines):
+        line = lines[index]
+        if isinstance(line, VisitLine) and line.valid():
+            return line
+        if isinstance(line, dict):
+            parsed = VisitLine.from_dict(line)
+            return parsed if parsed.valid() else None
+    return None
+
+
+def channel_visit_zone(camera: Camera, index: int) -> CropRect | None:
+    zones = camera.channel_visit_zones or []
+    if 0 <= index < len(zones):
+        zone = zones[index]
+        rect = zone if isinstance(zone, CropRect) else CropRect.from_dict(zone)
+        if rect.w < 0.99 or rect.h < 0.99 or rect.x > 0.01 or rect.y > 0.01:
+            return rect
+    return None
+
+
 def channel_detect_zones(camera: Camera, index: int) -> list[CropRect]:
     groups = camera.channel_detect_zones or []
     if 0 <= index < len(groups):
@@ -343,6 +427,10 @@ class RecordingSettings:
     motion_threshold: float = 12.0
     motion_min_area: float = 0.012
     motion_post_seconds: int = 20
+    motion_pre_seconds: int = 8
+    visit_journal: bool = True
+    daily_summary: bool = False
+    daily_summary_hour: int = 21
     container: str = "mkv"  # mkv | mp4
     smart_detect: bool = True
     detect_confidence: float = 0.45
@@ -391,6 +479,16 @@ class RecordingSettings:
             settings.motion_post_seconds = max(3, int(settings.motion_post_seconds or 20))
         except (TypeError, ValueError):
             settings.motion_post_seconds = 20
+        try:
+            settings.motion_pre_seconds = max(0, min(60, int(settings.motion_pre_seconds or 0)))
+        except (TypeError, ValueError):
+            settings.motion_pre_seconds = 8
+        settings.visit_journal = bool(settings.visit_journal)
+        settings.daily_summary = bool(settings.daily_summary)
+        try:
+            settings.daily_summary_hour = min(23, max(0, int(settings.daily_summary_hour or 21)))
+        except (TypeError, ValueError):
+            settings.daily_summary_hour = 21
         try:
             settings.detect_confidence = min(0.95, max(0.1, float(settings.detect_confidence or 0.45)))
         except (TypeError, ValueError):
