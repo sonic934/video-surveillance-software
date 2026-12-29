@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "onvif-nvr"
-version = "1.4.0"
+version = "1.5.0"
 description = "Настольное видеонаблюдение с поддержкой ONVIF"
 readme = "README.md"
 requires-python = ">=3.10"
