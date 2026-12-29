@@ -115,5 +115,5 @@ def test_main_window_tabs_russian(qapp, tmp_path, monkeypatch):
     settings.snapshot_path = str(tmp_path / "snaps")
     window = MainWindow(settings, demo=False)
     titles = [btn.text() for btn in window.tab_buttons]
-    assert titles == ["Просмотр", "Архив", "Камеры", "Настройки"]
+    assert titles == ["Просмотр", "Архив", "Камеры", "Настройки", "Журнал"]
     window.close()

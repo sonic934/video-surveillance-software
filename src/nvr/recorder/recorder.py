@@ -14,22 +14,29 @@ from nvr.archive.catalog import camera_dir
 from nvr.archive.kinds import kind_for_mode, write_kind
 import cv2
 
+from nvr.detect.crossing import CrossingDetector
 from nvr.detect.objects import ObjectDetector
-from nvr.events import append_event, make_event, save_event_snapshot
-from nvr.notify import AlarmNotifier, NotifySettings
+from nvr.detect.tracker import IouTracker
+from nvr.journal import VisitEvent, append_visit, daily_counts, load_visits, save_visit_snapshot
 from nvr.models import (
     RECORD_CHANNELS,
     Camera,
     CropRect,
     RecordingSettings,
     VirtualChannel,
+    VisitLine,
     channel_detect_classes,
     channel_detect_enabled,
     channel_detect_zones,
     channel_record_mode,
     channel_record_stream,
+    channel_visit_enabled,
+    channel_visit_line,
+    channel_visit_zone,
     record_stream_url,
 )
+from nvr.events import append_event, make_event, save_event_snapshot
+from nvr.notify import AlarmNotifier, NotifySettings
 from nvr.recorder.ffmpeg import (
     build_channel_record_command,
     build_record_command,
@@ -38,6 +45,7 @@ from nvr.recorder.ffmpeg import (
     remember_rejected_rtsp_option,
     select_encode_ffmpeg,
 )
+from nvr.paths import app_data_dir
 from nvr.power import ResumeDetector, prevent_sleep
 from nvr.recorder.gaps import RecordingGap, append_gap, close_gap
 from nvr.recorder.motion import MotionDetector
@@ -163,6 +171,9 @@ class RecordJob:
         self._last_snapshot = OutputSnapshot(None, 0, 0.0)
         self._gap_open = False
         self._stall_notified = False
+        self.trackers: dict[str, IouTracker] = {}
+        self.crossings: dict[str, CrossingDetector] = {}
+        self._preroll: subprocess.Popen | None = None
         self._ensure_detectors()
 
     def _ensure_detectors(self) -> None:
@@ -212,12 +223,14 @@ class RecordJob:
             self.start()
         else:
             self._want_recording = False
+            self._ensure_preroll()
 
     def start(self) -> None:
         with self._lock:
             if self.process and self.process.poll() is None:
                 self.recording = True
                 return
+            self._stop_preroll()
             if time.time() < self._retry_after:
                 return
             if free_gb(self.storage_root()) < EMERGENCY_FREE_GB:
@@ -294,9 +307,94 @@ class RecordJob:
                 self.recording = False
                 log.exception("Не удалось запустить запись %s", self.target.name)
 
+    def _preroll_dir(self) -> Path:
+        safe = self.target.key.replace(":", "_")
+        path = app_data_dir() / "preroll" / safe
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _ensure_preroll(self) -> None:
+        pre = int(getattr(self.settings, "motion_pre_seconds", 0) or 0)
+        if self.mode != "motion" or pre <= 0 or self.recording:
+            return
+        if self._preroll is not None and self._preroll.poll() is None:
+            return
+        try:
+            ffmpeg = find_ffmpeg() if not self.target.encode else select_encode_ffmpeg()[0]
+        except FileNotFoundError:
+            return
+        directory = self._preroll_dir()
+        ext = "mp4" if self.settings.container == "mp4" else "mkv"
+        pattern = str(directory / f"pre_%Y%m%d_%H%M%S.{ext}")
+        if self.target.encode:
+            _ffmpeg, encoder = select_encode_ffmpeg()
+            command = build_channel_record_command(
+                ffmpeg,
+                self.target.url,
+                pattern,
+                segment_seconds=5,
+                crop=self.target.crop or CropRect(),
+                encoder=encoder,
+                container=self.settings.container,
+            )
+        else:
+            command = build_record_command(ffmpeg, self.target.url, pattern, 5, self.settings.container)
+        try:
+            self._preroll = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **hidden_kwargs(),
+            )
+            assign_child(self._preroll.pid)
+        except OSError:
+            self._preroll = None
+
+    def _stop_preroll(self) -> None:
+        proc = self._preroll
+        self._preroll = None
+        if proc is not None:
+            stop_child(proc, wait_s=0.6)
+
+    def _trim_preroll(self) -> None:
+        pre = int(getattr(self.settings, "motion_pre_seconds", 0) or 0)
+        folder = self._preroll_dir()
+        cutoff = time.time() - max(8, pre + 6)
+        for path in folder.glob("*"):
+            if not path.is_file():
+                continue
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                continue
+
+    def _promote_preroll(self) -> None:
+        pre = int(getattr(self.settings, "motion_pre_seconds", 0) or 0)
+        if pre <= 0:
+            return
+        folder = self._preroll_dir()
+        dest = self.output_dir()
+        cutoff = time.time() - pre - 2
+        for path in sorted(folder.glob("*")):
+            if path.suffix.lower() not in {".mkv", ".mp4"}:
+                continue
+            try:
+                if path.stat().st_mtime < cutoff or path.stat().st_size <= 0:
+                    continue
+            except OSError:
+                continue
+            target = dest / path.name.replace("pre_", f"{self.camera.id}_pre_")
+            try:
+                target.write_bytes(path.read_bytes())
+            except OSError:
+                log.warning("Не удалось сохранить предзапись %s", path)
+
     def request_stop(self) -> subprocess.Popen | None:
         self._want_recording = False
         self._pending_start = False
+        self._stop_preroll()
         with self._lock:
             proc = self.process
             self.process = None
@@ -387,6 +485,10 @@ class RecordJob:
         if self.mode in ("motion", "both") and self.recording and self.mode != "both":
             if time.time() > self.motion_until:
                 self.stop()
+                self._ensure_preroll()
+        if self.mode == "motion" and not self.recording:
+            self._ensure_preroll()
+            self._trim_preroll()
         self._watch_output()
         self._restart_on_new_day()
 
@@ -541,10 +643,14 @@ class RecordJob:
             # Ночью человек может идти медленно, и порог движения его пропускает.
             # Модель проверяет канал раз в секунду, а не только после всплеска движения.
             object_keys = self._detect_objects(frame, motion_keys, force=True)
+        visit_keys = self._track_visits(frame, motion_keys)
         trigger = object_keys if smart else motion_keys
+        if visit_keys:
+            trigger = list(dict.fromkeys([*trigger, *visit_keys]))
         if self.mode in ("motion", "both") and trigger:
             self.motion_until = time.time() + max(3, int(self.settings.motion_post_seconds))
             if self.mode == "motion":
+                self._promote_preroll()
                 self.start()
         fired.extend(trigger if smart else motion_keys)
         if not smart:
@@ -598,6 +704,71 @@ class RecordJob:
             found.append(channel.key)
         return found
 
+    def _track_visits(self, frame, motion_keys: list[str]) -> list[str]:
+        if not getattr(self.settings, "visit_journal", True):
+            return []
+        if self.objects is None or not self.objects.available:
+            return []
+        fired: list[str] = []
+        now = time.time()
+        for channel in self._motion_channels():
+            if not channel_visit_enabled(self.camera, channel.index):
+                continue
+            line = channel_visit_line(self.camera, channel.index)
+            zone = channel_visit_zone(self.camera, channel.index)
+            if line is None and zone is None:
+                continue
+            # Линию прохода проверяем и без всплеска движения: ночью шаг человека слабый.
+            detections = self.objects.detect(
+                frame,
+                channel.crop,
+                confidence=float(self.settings.detect_confidence),
+                classes={"person", "vehicle"},
+            )
+            tracker = self.trackers.setdefault(channel.key, IouTracker())
+            crossing = self.crossings.setdefault(channel.key, CrossingDetector())
+            tracks = tracker.update(detections)
+            for item in crossing.update(tracks, line=line, zone=zone, now=now):
+                event = save_visit_snapshot(
+                    VisitEvent(
+                        at=datetime.now().isoformat(timespec="seconds"),
+                        camera_id=self.camera.id,
+                        channel_key=channel.key,
+                        channel_name=channel.name,
+                        kind=item.kind,
+                        direction=item.direction,
+                        confidence=item.confidence,
+                        track_id=item.track_id,
+                    ),
+                    frame,
+                    channel.crop,
+                )
+                append_visit(event)
+                self._notify_visit(event)
+                fired.append(channel.key)
+        return fired
+
+    def _notify_visit(self, event: VisitEvent) -> None:
+        settings = self.notify_settings
+        if not getattr(settings, "notify_visit", False):
+            return
+        if not (settings.telegram_enabled or settings.vk_enabled):
+            return
+        jpeg = None
+        if event.snapshot:
+            try:
+                jpeg = Path(event.snapshot).read_bytes()
+            except OSError:
+                jpeg = None
+        kind = "человек" if event.kind == "person" else "транспорт"
+        text = f"{event.channel_name}: {kind} {event.direction}"
+        threading.Thread(
+            target=self.notifier.send,
+            args=(settings, text, jpeg),
+            name="visit-notify",
+            daemon=True,
+        ).start()
+
     def _notify(self, frame, channel, kind: str, confidence: float) -> None:
         settings = self.notify_settings
         if not self.notifier.allows(settings, self.camera.id, kind):
@@ -637,6 +808,7 @@ class RecorderService:
         self._resume = ResumeDetector()
         self._alerted: dict[str, float] = {}
         self._sleep_guard = False
+        self._summary_day = ""
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -830,6 +1002,7 @@ class RecorderService:
                 self._handle_resume()
                 self._update_sleep_guard()
                 self._emit_health_alerts()
+                self._maybe_daily_summary()
                 now = time.time()
                 if now - last_cleanup > 15:
                     last_cleanup = now
@@ -932,6 +1105,36 @@ class RecorderService:
                 self._alerted.pop(key, None)
             elif job.health == HEALTH_OK:
                 self._alerted.pop(key, None)
+
+    def _maybe_daily_summary(self) -> None:
+        if not getattr(self.settings, "daily_summary", False) and not getattr(
+            self.notify_settings, "notify_daily_summary", False
+        ):
+            return
+        now = datetime.now()
+        hour = int(getattr(self.settings, "daily_summary_hour", 21) or 21)
+        day = now.strftime("%Y-%m-%d")
+        if now.hour < hour or self._summary_day == day:
+            return
+        self._summary_day = day
+        counts = daily_counts(load_visits())
+        text = (
+            f"Сводка за {day}: вошло {counts.get('вошёл', 0)}, вышло {counts.get('вышел', 0)}, "
+            f"заехало {counts.get('заехал', 0)}, выехало {counts.get('выехал', 0)}."
+        )
+        snaps = [event for event in load_visits() if event.snapshot][-3:]
+        jpeg = None
+        if snaps:
+            try:
+                jpeg = Path(snaps[-1].snapshot).read_bytes()
+            except OSError:
+                jpeg = None
+        threading.Thread(
+            target=self.notifier.send,
+            args=(self.notify_settings, text, jpeg),
+            name="daily-summary",
+            daemon=True,
+        ).start()
 
     def _send_health_alert(self, text: str) -> None:
         settings = self.notify_settings

@@ -69,6 +69,7 @@ from nvr.ui.ptz_panel import PtzPanel
 from nvr.notify import NotifySettings
 from nvr.remote import RemoteHub, RemoteServer, new_pair_token
 from nvr.ui.login_dialog import LoginDialog
+from nvr.ui.journal_widget import JournalWidget
 from nvr.ui.settings_page import SettingsPage
 from nvr.ui.tray import TrayController, app_icon
 from nvr.users import User, auth_enabled
@@ -226,6 +227,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.devices)
         self.settings_page = SettingsPage()
         self.stack.addWidget(self.settings_page)
+        self.journal = JournalWidget()
+        self.stack.addWidget(self.journal)
+        self.journal.openMoment.connect(self.open_visit_moment)
 
         self.devices.addRequested.connect(self.add_camera)
         self.devices.discoverRequested.connect(self.discover_cameras)
@@ -316,6 +320,12 @@ class MainWindow(QMainWindow):
             dialog.setIconPixmap(QPixmap.fromImage(image).scaled(640, 360, Qt.AspectRatioMode.KeepAspectRatio))
         dialog.exec()
 
+    def open_visit_moment(self, camera_id: str, channel_index: int, moment) -> None:
+        self._show_tab(1)
+        if len(self.tab_buttons) > 1:
+            self.tab_buttons[1].setChecked(True)
+        self.playback.open_moment(camera_id, channel_index, moment)
+
     def check_for_updates(self, manual: bool = False) -> None:
         if self._update_worker and self._update_worker.isRunning():
             return
@@ -354,6 +364,7 @@ class MainWindow(QMainWindow):
             ("Архив", 1, "film", "#d7faff"),
             ("Камеры", 2, "camera", "#3ddc84"),
             ("Настройки", 3, "gear", "#d7faff"),
+            ("Журнал", 4, "search", "#d7faff"),
         ]
         self.tab_buttons: list[QPushButton] = []
         for text, index, icon_name, color in tabs:
@@ -504,6 +515,9 @@ class MainWindow(QMainWindow):
             self.settings_page.set_cameras(self.settings.cameras)
             self.settings_page.set_detect_status(self.recorder.objects.status_text())
             self._refresh_archive_usage(force=True)
+        if index == 4:
+            self.journal.set_cameras(self.settings.cameras)
+            self.journal.reload()
 
     def camera_by_id(self, camera_id: str) -> Camera | None:
         for camera in self.settings.cameras:

@@ -32,6 +32,7 @@ from nvr.models import (
     STREAM_SUB,
     Camera,
     CropRect,
+    VisitLine,
 )
 from nvr.ui import strings as S
 
@@ -135,6 +136,23 @@ class CameraDialog(QDialog):
         self.channel_detect.setMinimumHeight(110)
         layout.addWidget(QLabel("Умная детекция по каналам. Зона задаётся долями кадра канала от 0 до 1."))
         layout.addWidget(self.channel_detect)
+        self.channel_visit = QTableWidget(0, 8)
+        self.channel_visit.setHorizontalHeaderLabels(
+            ["Канал", "Журнал", "X1", "Y1", "X2", "Y2", "Внутри +", "Зона"]
+        )
+        self.channel_visit.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.channel_visit.setMinimumHeight(110)
+        layout.addWidget(QLabel("Линия прохода: две точки у калитки или двери, доли кадра канала от 0 до 1. Кнопка «Нарисовать» открывает кадр, если он уже есть."))
+        layout.addWidget(self.channel_visit)
+        visit_btns = QHBoxLayout()
+        draw_line = QPushButton("Нарисовать линию")
+        draw_zone = QPushButton("Нарисовать зону")
+        draw_line.clicked.connect(lambda: self._draw_visit("line"))
+        draw_zone.clicked.connect(lambda: self._draw_visit("zone"))
+        visit_btns.addWidget(draw_line)
+        visit_btns.addWidget(draw_zone)
+        visit_btns.addStretch(1)
+        layout.addLayout(visit_btns)
         self.split.currentIndexChanged.connect(self._toggle_crops)
         self.record_layout.currentIndexChanged.connect(self._toggle_channel_records)
         self._toggle_crops()
@@ -201,6 +219,7 @@ class CameraDialog(QDialog):
             stream.setCurrentIndex(max(0, stream.findData(current_stream)))
             self.channel_records.setCellWidget(row, 2, stream)
         self._reload_channel_detect(channels)
+        self._reload_channel_visit(channels)
 
     def _load_crops(self) -> None:
         crops = self.camera.custom_crops or []
@@ -259,6 +278,7 @@ class CameraDialog(QDialog):
             camera.channel_record_modes = modes
             camera.channel_record_streams = streams
         self._store_channel_detect(camera)
+        self._store_channel_visit(camera)
         return camera
 
     def _reload_channel_detect(self, channels) -> None:
@@ -307,6 +327,90 @@ class CameraDialog(QDialog):
         camera.channel_detect_person = people
         camera.channel_detect_vehicle = vehicles
         camera.channel_detect_zones = zones
+
+    def _reload_channel_visit(self, channels) -> None:
+        self.channel_visit.setRowCount(0)
+        enabled = list(self.camera.channel_visit_enabled)
+        lines = list(self.camera.channel_visit_lines)
+        zones = list(self.camera.channel_visit_zones)
+        rows = channels or self.camera.channels()
+        for channel in rows:
+            row = self.channel_visit.rowCount()
+            self.channel_visit.insertRow(row)
+            self.channel_visit.setItem(row, 0, QTableWidgetItem(channel.name))
+            box = QCheckBox()
+            box.setChecked(bool(enabled[channel.index]) if channel.index < len(enabled) else False)
+            self.channel_visit.setCellWidget(row, 1, box)
+            line = lines[channel.index] if channel.index < len(lines) else VisitLine()
+            if not isinstance(line, VisitLine):
+                line = VisitLine.from_dict(line if isinstance(line, dict) else {})
+            for col, value in enumerate((line.x1, line.y1, line.x2, line.y2), start=2):
+                self.channel_visit.setItem(row, col, QTableWidgetItem(f"{value:.3f}"))
+            inside = QCheckBox()
+            inside.setChecked(bool(line.inside_positive))
+            self.channel_visit.setCellWidget(row, 6, inside)
+            zone = zones[channel.index] if channel.index < len(zones) else CropRect()
+            if not isinstance(zone, CropRect):
+                zone = CropRect.from_dict(zone if isinstance(zone, dict) else {})
+            self.channel_visit.setItem(row, 7, QTableWidgetItem(f"{zone.x:.2f},{zone.y:.2f},{zone.w:.2f},{zone.h:.2f}"))
+
+    def _store_channel_visit(self, camera: Camera) -> None:
+        enabled: list[bool] = []
+        lines: list[VisitLine] = []
+        zones: list[CropRect] = []
+        for row in range(self.channel_visit.rowCount()):
+            widget = self.channel_visit.cellWidget(row, 1)
+            enabled.append(bool(widget.isChecked()) if isinstance(widget, QCheckBox) else False)
+            try:
+                line = VisitLine(
+                    x1=float(self._visit_cell(row, 2) or 0.1),
+                    y1=float(self._visit_cell(row, 3) or 0.5),
+                    x2=float(self._visit_cell(row, 4) or 0.9),
+                    y2=float(self._visit_cell(row, 5) or 0.5),
+                    inside_positive=bool(self.channel_visit.cellWidget(row, 6).isChecked())
+                    if isinstance(self.channel_visit.cellWidget(row, 6), QCheckBox)
+                    else True,
+                ).clamp()
+            except ValueError:
+                line = VisitLine()
+            lines.append(line)
+            raw = self._visit_cell(row, 7)
+            parts = [part.strip() for part in raw.split(",")] if raw else []
+            try:
+                zone = CropRect(float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])).clamp() if len(parts) == 4 else CropRect()
+            except ValueError:
+                zone = CropRect()
+            zones.append(zone)
+        camera.channel_visit_enabled = enabled
+        camera.channel_visit_lines = lines
+        camera.channel_visit_zones = zones
+
+    def _visit_cell(self, row: int, col: int) -> str:
+        item = self.channel_visit.item(row, col)
+        return item.text().strip() if item else ""
+
+    def _draw_visit(self, mode: str) -> None:
+        from nvr.ui.visit_draw import VisitDrawDialog
+
+        row = self.channel_visit.currentRow()
+        if row < 0:
+            row = 0
+        if self.channel_visit.rowCount() == 0:
+            return
+        frame = getattr(self, "preview_frame", None)
+        dialog = VisitDrawDialog("Линия прохода" if mode == "line" else "Зона прохода", frame=frame, mode=mode, parent=self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        if mode == "line":
+            line = dialog.canvas.line()
+            for col, value in enumerate((line.x1, line.y1, line.x2, line.y2), start=2):
+                self.channel_visit.setItem(row, col, QTableWidgetItem(f"{value:.3f}"))
+        else:
+            zone = dialog.canvas.zone.clamp()
+            self.channel_visit.setItem(row, 7, QTableWidgetItem(f"{zone.x:.2f},{zone.y:.2f},{zone.w:.2f},{zone.h:.2f}"))
+        widget = self.channel_visit.cellWidget(row, 1)
+        if isinstance(widget, QCheckBox):
+            widget.setChecked(True)
 
     def _checked(self, row: int, col: int) -> bool:
         widget = self.channel_detect.cellWidget(row, col)

@@ -153,7 +153,11 @@ class SettingsPage(QWidget):
         motion_box = QGroupBox("Детекция движения")
         motion_form = QFormLayout(motion_box)
         motion_form.addRow("Порог движения", self.threshold)
+        self.pre = QSpinBox()
+        self.pre.setRange(0, 60)
+        self.pre.setSuffix(" с")
         motion_form.addRow("Дозапись после движения", self.post)
+        motion_form.addRow("Предзапись до движения", self.pre)
         motion_form.addRow(_hint("Порог сравнивает соседние кадры. Дозапись продолжает файл после окончания движения."))
         layout.addWidget(motion_box)
 
@@ -199,6 +203,9 @@ class SettingsPage(QWidget):
         self.notify_vehicle = QCheckBox("Транспорт")
         self.notify_motion = QCheckBox("Любое движение")
         self.notify_recording = QCheckBox("Остановка и восстановление записи")
+        self.notify_visit = QCheckBox("Проход через линию или зону")
+        self.notify_daily = QCheckBox("Вечерняя сводка журнала")
+        self.daily_summary = QCheckBox("Считать сводку журнала за день")
         self.notify_cooldown = QSpinBox()
         self.notify_cooldown.setRange(5, 3600)
         self.notify_cooldown.setSuffix(" с")
@@ -218,6 +225,9 @@ class SettingsPage(QWidget):
         notify_form.addRow(self.notify_vehicle)
         notify_form.addRow(self.notify_motion)
         notify_form.addRow(self.notify_recording)
+        notify_form.addRow(self.notify_visit)
+        notify_form.addRow(self.notify_daily)
+        notify_form.addRow(self.daily_summary)
         self.notify_cameras = QListWidget()
         self.notify_cameras.setMaximumHeight(120)
         notify_form.addRow("Камеры", self.notify_cameras)
@@ -375,6 +385,7 @@ class SettingsPage(QWidget):
         self.prevent_sleep.setChecked(bool(rec.prevent_sleep))
         self.threshold.setValue(float(rec.motion_threshold))
         self.post.setValue(int(rec.motion_post_seconds))
+        self.pre.setValue(int(getattr(rec, "motion_pre_seconds", 8) or 0))
         self.smart_detect.setChecked(rec.smart_detect)
         self.detect_person.setChecked(rec.detect_person)
         self.detect_vehicle.setChecked(rec.detect_vehicle)
@@ -390,6 +401,9 @@ class SettingsPage(QWidget):
         self.notify_vehicle.setChecked(bool(notify.get("notify_vehicle", True)))
         self.notify_motion.setChecked(bool(notify.get("notify_motion", False)))
         self.notify_recording.setChecked(bool(notify.get("notify_recording", True)))
+        self.notify_visit.setChecked(bool(notify.get("notify_visit", False)))
+        self.notify_daily.setChecked(bool(notify.get("notify_daily_summary", False)))
+        self.daily_summary.setChecked(bool(settings.recording.daily_summary))
         self.notify_cooldown.setValue(int(notify.get("cooldown_seconds") or 60))
         self._notify_camera_ids = [str(item) for item in (notify.get("camera_ids") or [])]
         self._reload_notify_cameras()
@@ -419,6 +433,8 @@ class SettingsPage(QWidget):
         settings.recording.prevent_sleep = self.prevent_sleep.isChecked()
         settings.recording.motion_threshold = float(self.threshold.value())
         settings.recording.motion_post_seconds = int(self.post.value())
+        settings.recording.motion_pre_seconds = int(self.pre.value())
+        settings.recording.daily_summary = self.daily_summary.isChecked()
         settings.recording.smart_detect = self.smart_detect.isChecked()
         settings.recording.detect_person = self.detect_person.isChecked()
         settings.recording.detect_vehicle = self.detect_vehicle.isChecked()
@@ -434,6 +450,8 @@ class SettingsPage(QWidget):
             "notify_vehicle": self.notify_vehicle.isChecked(),
             "notify_motion": self.notify_motion.isChecked(),
             "notify_recording": self.notify_recording.isChecked(),
+            "notify_visit": self.notify_visit.isChecked(),
+            "notify_daily_summary": self.notify_daily.isChecked(),
             "cooldown_seconds": int(self.notify_cooldown.value()),
             "camera_ids": self._selected_notify_cameras(),
         }
