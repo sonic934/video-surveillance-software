@@ -61,6 +61,7 @@ def _hint(text: str) -> QLabel:
 
 class SettingsPage(QWidget):
     checkUpdatesRequested = Signal()
+    testDetectionRequested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -169,6 +170,12 @@ class SettingsPage(QWidget):
         smart_form.addRow(self.detect_person)
         smart_form.addRow(self.detect_vehicle)
         smart_form.addRow("Порог уверенности", self.detect_confidence)
+        self.detect_status = QLabel("Модель: ещё не проверялась")
+        self.detect_status.setWordWrap(True)
+        self.btn_test_detect = QPushButton("Проверить детекцию на текущем кадре")
+        self.btn_test_detect.clicked.connect(self.testDetectionRequested.emit)
+        smart_form.addRow("Состояние модели", self.detect_status)
+        smart_form.addRow(self.btn_test_detect)
         smart_form.addRow(
             _hint(
                 "Сначала срабатывает движение, затем лёгкая модель YOLOv8n проверяет кадр на процессоре. "
@@ -396,6 +403,9 @@ class SettingsPage(QWidget):
         self.remote_enabled.setChecked(settings.remote_enabled)
         self.remote_port.setValue(int(settings.remote_port or 8765))
         self.show_pairing(settings.remote_token, settings.remote_port)
+
+    def set_detect_status(self, text: str) -> None:
+        self.detect_status.setText(text)
 
     def apply_to(self, settings: AppSettings) -> AppSettings:
         settings.recording.mode = str(self.mode.currentData())

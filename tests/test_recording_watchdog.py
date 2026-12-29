@@ -135,7 +135,9 @@ def test_record_commands_survive_damaged_hevc_and_stay_playable():
     channel = build_channel_record_command(
         ffmpeg, "rtsp://cam/stream", "out_ch0_%Y%m%d_%H%M%S.mp4", 600, crop, "libx264", "mp4"
     )
-    assert "+genpts+discardcorrupt" in whole and "+genpts+discardcorrupt" in channel
+    assert "+genpts+igndts+discardcorrupt" in whole and "+genpts+igndts+discardcorrupt" in channel
+    assert "-use_wallclock_as_timestamps" in whole and "-use_wallclock_as_timestamps" in channel
+    assert "-avoid_negative_ts" in whole and "make_zero" in whole
     assert "ignore_err" in whole and "ignore_err" in channel
     assert "cluster_time_limit=2000" in " ".join(whole)
     assert "frag_keyframe" in " ".join(channel)

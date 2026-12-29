@@ -537,8 +537,10 @@ class RecordJob:
                 motion_keys.append(channel.key)
         smart = bool(self.settings.smart_detect and self.objects is not None and self.objects.available)
         object_keys: list[str] = []
-        if smart and motion_keys:
-            object_keys = self._detect_objects(frame, motion_keys)
+        if smart:
+            # Ночью человек может идти медленно, и порог движения его пропускает.
+            # Модель проверяет канал раз в секунду, а не только после всплеска движения.
+            object_keys = self._detect_objects(frame, motion_keys, force=True)
         trigger = object_keys if smart else motion_keys
         if self.mode in ("motion", "both") and trigger:
             self.motion_until = time.time() + max(3, int(self.settings.motion_post_seconds))
@@ -558,16 +560,16 @@ class RecordJob:
                     self._notify(frame, channel, "motion", 0.0)
         return fired
 
-    def _detect_objects(self, frame, motion_keys: list[str]) -> list[str]:
+    def _detect_objects(self, frame, motion_keys: list[str], force: bool = False) -> list[str]:
         found: list[str] = []
         now = time.time()
         for channel in self._motion_channels():
-            if channel.key not in motion_keys:
+            if not force and channel.key not in motion_keys:
                 continue
             if not channel_detect_enabled(self.camera, channel.index):
                 continue
             last = self._detect_at.get(channel.key, 0.0)
-            if now - last < 0.8:
+            if now - last < 1.0:
                 if now < self.motion_until:
                     found.append(channel.key)
                 continue

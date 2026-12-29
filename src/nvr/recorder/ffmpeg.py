@@ -276,10 +276,18 @@ def select_encode_ffmpeg() -> tuple[str, str]:
 def _resilient_input_args() -> list[str]:
     """Камеры иногда отдают пакеты без PTS и битые HEVC-кадры.
 
-    genpts восстанавливает метки, discardcorrupt и ignore_err не дают muxer
-    остановить всю запись из-за одного повреждённого кадра.
+    Одного genpts мало: muxer matroska всё равно останавливает запись с
+    «Can't write packet with unknown timestamp». Метки по системным часам
+    и igndts дают непрерывные PTS, discardcorrupt пропускает битый кадр.
     """
-    return ["-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err"]
+    return [
+        "-use_wallclock_as_timestamps",
+        "1",
+        "-fflags",
+        "+genpts+igndts+discardcorrupt",
+        "-err_detect",
+        "ignore_err",
+    ]
 
 
 def _segment_container_args(container: str) -> list[str]:
@@ -326,6 +334,8 @@ def build_record_command(
         "0",
         "-c",
         "copy",
+        "-avoid_negative_ts",
+        "make_zero",
         "-f",
         "segment",
         "-segment_time",
@@ -373,6 +383,8 @@ def build_channel_record_command(
         "-vf",
         crop_filter(crop),
         *encoder_args(encoder),
+        "-avoid_negative_ts",
+        "make_zero",
         "-f",
         "segment",
         "-segment_time",

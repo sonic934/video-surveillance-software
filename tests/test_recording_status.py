@@ -122,7 +122,7 @@ def test_service_starts_motion_recording_after_frame(tmp_path):
         sub_rtsp=str(source),
         recording_mode="motion",
     )
-    settings = RecordingSettings(mode="motion", storage_path=str(tmp_path / "archive"), segment_minutes=1)
+    settings = RecordingSettings(mode="motion", storage_path=str(tmp_path / "archive"), segment_minutes=1, smart_detect=False)
     service = RecorderService(settings)
     service.start()
     service.sync([camera], settings)
