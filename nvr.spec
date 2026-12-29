@@ -9,7 +9,9 @@ from PyInstaller.utils.hooks import collect_dynamic_libs
 block_cipher = None
 root = Path(SPECPATH)
 
-datas = [(str(root / "resources"), "resources")]
+# Demo stills stay in the source tree for tests. The shipped package starts
+# with an empty camera list and does not include demo media.
+datas = []
 binaries = []
 hiddenimports = [
     "nvr",

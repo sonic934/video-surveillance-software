@@ -18,6 +18,12 @@ def test_password_roundtrip(tmp_path, monkeypatch):
     assert decrypt_secret(secret) == "camera-pass"
 
 
+def test_fresh_settings_have_no_cameras(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    loaded = load_settings(tmp_path / "missing-settings.json")
+    assert loaded.cameras == []
+
+
 def test_settings_persist_split_and_encrypted_password(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     path = tmp_path / "settings.json"

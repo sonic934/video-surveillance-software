@@ -354,7 +354,7 @@ class MainWindow(QMainWindow):
     def _set_layout(self, size: int) -> None:
         self.settings.layout = size
         self.grid.set_layout_size(size)
-        save_settings(self.settings)
+        self._persist()
         self._start_streams()
 
     def _update_ptz_panel(self) -> None:
@@ -430,7 +430,7 @@ class MainWindow(QMainWindow):
         if camera.host:
             self._probe_camera(camera)
         self.settings.cameras.append(camera)
-        save_settings(self.settings)
+        self._persist()
         self._refresh_all()
         self._start_streams()
 
@@ -442,7 +442,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         dialog.result_camera()
-        save_settings(self.settings)
+        self._persist()
         self._refresh_all()
         self._start_streams()
 
@@ -451,7 +451,7 @@ class MainWindow(QMainWindow):
             return
         self.settings.cameras = [c for c in self.settings.cameras if c.id != camera_id]
         self.streams.stop(camera_id)
-        save_settings(self.settings)
+        self._persist()
         self._refresh_all()
         self._start_streams()
 
@@ -464,7 +464,7 @@ class MainWindow(QMainWindow):
             return
         self._probe_camera(camera)
         self.settings.cameras.append(camera)
-        save_settings(self.settings)
+        self._persist()
         self._refresh_all()
         self._start_streams()
 
@@ -473,7 +473,7 @@ class MainWindow(QMainWindow):
         if not camera:
             return
         self._probe_camera(camera)
-        save_settings(self.settings)
+        self._persist()
         self._refresh_all()
         self._start_streams()
 
@@ -518,12 +518,17 @@ class MainWindow(QMainWindow):
                 self.settings.recording.mode = "continuous"
         else:
             self.settings.recording.mode = "off"
-        save_settings(self.settings)
+        self._persist()
         self.recorder.sync(self.settings.cameras, self.settings.recording)
+
+    def _persist(self) -> None:
+        if self.demo:
+            return
+        save_settings(self.settings)
 
     def save_settings_page(self) -> None:
         self.settings_page.apply_to(self.settings)
-        save_settings(self.settings)
+        self._persist()
         self.recorder.sync(self.settings.cameras, self.settings.recording)
         QMessageBox.information(self, S.TAB_SETTINGS, S.SETTINGS_SAVED)
 
@@ -543,7 +548,7 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        save_settings(self.settings)
+        self._persist()
         self.playback.stop()
         self.streams.stop_all()
         self.recorder.shutdown()
