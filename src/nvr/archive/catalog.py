@@ -140,7 +140,13 @@ def _fill_end_times(items: list[RecordingItem]) -> None:
                     # Закрытый файл не растягиваем до следующего сегмента: иначе seek попадает за конец записи.
                     if media_end > item.started_at:
                         item.ended_at = min(item.ended_at or media_end, media_end)
-                elif item.ended_at is None or media_end > item.ended_at:
+                elif item.ended_at is None:
+                    item.ended_at = media_end
+                elif media_end + timedelta(seconds=2) < item.ended_at:
+                    # Файл уже закрыт, а время изменения позже конца записи.
+                    # Так бывает, если имя содержит время начала, а часы проверки ушли вперёд.
+                    item.ended_at = media_end
+                elif media_end > item.ended_at:
                     item.ended_at = media_end
             if item.ended_at is None or item.ended_at <= item.started_at:
                 item.ended_at = item.started_at + timedelta(seconds=1)

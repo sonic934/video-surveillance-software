@@ -163,6 +163,44 @@ def test_mp4_record_command_is_readable_while_growing():
     assert "faststart" not in joined
 
 
+def test_closed_segment_end_uses_media_duration_not_later_mtime(tmp_path):
+    import os
+    import subprocess
+
+    from nvr.archive.catalog import list_recordings
+    from nvr.recorder.ffmpeg import find_ffmpeg
+
+    start = datetime(2026, 12, 29, 8, 0, 0)
+    folder = tmp_path / "Cam_cam1" / "2026-12-29"
+    folder.mkdir(parents=True)
+    path = folder / "cam1_20261229_080000.mkv"
+    subprocess.run(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x120:rate=10",
+            "-t",
+            "3",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        check=True,
+    )
+    later = (start + timedelta(minutes=15)).timestamp()
+    os.utime(path, (later, later))
+    items = list_recordings(tmp_path, camera_id="cam1", date_key="2026-12-29")
+    assert len(items) == 1
+    assert items[0].ended_at is not None
+    assert items[0].ended_at <= start + timedelta(seconds=4)
+
+
 def test_kind_sidecar_roundtrip(tmp_path):
     video = tmp_path / "cam_20261229_100000.mkv"
     video.write_bytes(b"video")
