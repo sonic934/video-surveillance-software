@@ -72,7 +72,7 @@ def list_recordings(
         cam_folder = parent.parent.name if parent.name[:4].isdigit() else parent.name
         cam_id = cam_folder.rsplit("_", 1)[-1] if "_" in cam_folder else cam_folder
         cam_name = cam_folder[: -(len(cam_id) + 1)] if cam_folder.endswith("_" + cam_id) else cam_folder
-        if camera_id and cam_id != camera_id and camera_id not in path.as_posix():
+        if camera_id and cam_id != camera_id and not path.name.startswith(f"{camera_id}_"):
             continue
         try:
             size_bytes = path.stat().st_size

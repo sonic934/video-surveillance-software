@@ -128,6 +128,8 @@ def parse_profiles(xml: str | bytes) -> list[MediaProfile]:
         height = 0
         encoding = ""
         encoder = find_first(element, "VideoEncoderConfiguration")
+        if encoder is None:
+            encoder = find_first(element, "VideoEncoder")
         if encoder is not None:
             encoding = find_text(encoder, "Encoding")
             resolution = find_first(encoder, "Resolution")

@@ -26,6 +26,12 @@ def _encrypt_cameras(cameras: list[Camera]) -> list[dict]:
         password = data.get("password") or ""
         if password and not is_encrypted(password):
             data["password"] = encrypt_secret(password)
+            if hasattr(camera, "_keep_cipher"):
+                delattr(camera, "_keep_cipher")
+        elif not password:
+            keep_cipher = getattr(camera, "_keep_cipher", "")
+            if keep_cipher:
+                data["password"] = keep_cipher
         result.append(data)
     return result
 
@@ -33,15 +39,28 @@ def _encrypt_cameras(cameras: list[Camera]) -> list[dict]:
 def _decrypt_cameras(items: list[dict]) -> list[Camera]:
     cameras: list[Camera] = []
     for item in items:
+        if not isinstance(item, dict):
+            log.warning("Пропущена повреждённая запись камеры в настройках")
+            continue
         data = dict(item)
         stored = data.get("password") or ""
+        keep_cipher = ""
         if stored:
             try:
                 data["password"] = decrypt_secret(stored)
             except Exception:
                 log.exception("Не удалось расшифровать пароль камеры %s", data.get("name"))
                 data["password"] = ""
-        cameras.append(Camera.from_dict(data))
+                if is_encrypted(stored):
+                    keep_cipher = stored
+        try:
+            camera = Camera.from_dict(data)
+        except Exception:
+            log.exception("Пропущена камера с повреждёнными полями %s", data.get("name"))
+            continue
+        if keep_cipher:
+            camera._keep_cipher = keep_cipher
+        cameras.append(camera)
     return cameras
 
 
@@ -60,10 +79,24 @@ def load_settings(path: Path | None = None) -> AppSettings:
         settings.recording.storage_path = str(default_storage_dir())
         settings.snapshot_path = str(default_snapshot_dir())
         return settings
-    cameras = _decrypt_cameras(raw.get("cameras") or [])
+    cameras_raw = raw.get("cameras") or []
+    if not isinstance(cameras_raw, list):
+        cameras_raw = []
+    cameras = _decrypt_cameras(cameras_raw)
     raw = dict(raw)
     raw["cameras"] = [c.to_dict() for c in cameras]
-    settings = AppSettings.from_dict(raw)
+    try:
+        settings = AppSettings.from_dict(raw)
+    except Exception:
+        log.exception("Повреждён файл настроек, используются значения по умолчанию")
+        settings = AppSettings()
+        settings.recording.storage_path = str(default_storage_dir())
+        settings.snapshot_path = str(default_snapshot_dir())
+        return settings
+    for loaded, original in zip(settings.cameras, cameras):
+        keep_cipher = getattr(original, "_keep_cipher", "")
+        if keep_cipher:
+            loaded._keep_cipher = keep_cipher
     settings.cameras = cameras
     if not settings.recording.storage_path:
         settings.recording.storage_path = str(default_storage_dir())

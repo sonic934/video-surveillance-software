@@ -167,7 +167,15 @@ class Camera:
         record_modes = list(filtered.pop("channel_record_modes", []) or [])
         record_streams = list(filtered.pop("channel_record_streams", []) or [])
         layout_missing = "record_layout" not in data
-        camera = cls(**filtered)
+        try:
+            camera = cls(**filtered)
+        except TypeError:
+            filtered.pop("id", None)
+            camera = cls(**{k: v for k, v in filtered.items() if k in known})
+        try:
+            camera.port = int(camera.port or 80)
+        except (TypeError, ValueError):
+            camera.port = 80
         camera.custom_crops = crops
         camera.channel_names = [str(n) for n in names]
         camera.channel_streams = [str(item) if str(item) in STREAM_CHOICES else STREAM_AUTO for item in streams]
@@ -289,11 +297,42 @@ class RecordingSettings:
     def from_dict(cls, data: dict[str, Any]) -> "RecordingSettings":
         known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
         filtered = {k: v for k, v in data.items() if k in known}
-        settings = cls(**filtered)
+        try:
+            settings = cls(**filtered)
+        except TypeError:
+            settings = cls()
+        try:
+            settings.segment_minutes = max(1, int(settings.segment_minutes or 10))
+        except (TypeError, ValueError):
+            settings.segment_minutes = 10
+        try:
+            settings.max_archive_gb = float(settings.max_archive_gb)
+        except (TypeError, ValueError):
+            settings.max_archive_gb = 50.0
         if settings.max_archive_gb <= 0:
             settings.max_archive_gb = 50.0
+        try:
+            settings.retention_days = int(settings.retention_days)
+        except (TypeError, ValueError):
+            settings.retention_days = 14
         if settings.retention_days < 0:
             settings.retention_days = 0
+        try:
+            settings.motion_threshold = float(settings.motion_threshold)
+        except (TypeError, ValueError):
+            settings.motion_threshold = 12.0
+        try:
+            settings.motion_min_area = float(settings.motion_min_area)
+        except (TypeError, ValueError):
+            settings.motion_min_area = 0.012
+        try:
+            settings.motion_post_seconds = max(3, int(settings.motion_post_seconds or 20))
+        except (TypeError, ValueError):
+            settings.motion_post_seconds = 20
+        if settings.container not in ("mkv", "mp4"):
+            settings.container = "mkv"
+        if settings.mode not in ("off", "continuous", "motion", "both"):
+            settings.mode = "continuous"
         return settings
 
 
@@ -328,7 +367,10 @@ class AppSettings:
     def from_dict(cls, data: dict[str, Any]) -> "AppSettings":
         cameras = [Camera.from_dict(item) for item in data.get("cameras") or []]
         recording = RecordingSettings.from_dict(data.get("recording") or {})
-        layout = int(data.get("layout") or 4)
+        try:
+            layout = int(data.get("layout") or 4)
+        except (TypeError, ValueError):
+            layout = 4
         if layout not in (1, 4, 9, 16):
             layout = 4
         return cls(
