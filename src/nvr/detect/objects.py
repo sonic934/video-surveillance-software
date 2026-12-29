@@ -62,6 +62,15 @@ def model_candidates() -> list[Path]:
     return found
 
 
+def load_onnx_net(path: Path):
+    """Читает ONNX из байтов: OpenCV на Windows не открывает путь с кириллицей."""
+    data = path.read_bytes()
+    if len(data) < 1000:
+        raise ValueError(f"файл модели слишком короткий: {path}")
+    buffer = np.frombuffer(data, dtype=np.uint8)
+    return cv2.dnn.readNetFromONNX(buffer)
+
+
 def find_model() -> Path | None:
     for path in model_candidates():
         if path.is_file() and path.stat().st_size > 1000:
@@ -95,21 +104,24 @@ class ObjectDetector:
     def __init__(self, model_path: Path | None = None) -> None:
         self.model_path = model_path or find_model()
         self._net = None
+        self.load_error = ""
         self.last_infer_at = 0.0
         self.last_infer_ms = 0.0
         self.last_detections = 0
         self.infer_count = 0
         self.person_count = 0
         if self.model_path is None:
+            self.load_error = "файл не найден"
             log.warning("Детектор людей и транспорта не запущен: модель не найдена")
         if self.model_path is not None:
             try:
-                self._net = cv2.dnn.readNetFromONNX(str(self.model_path))
+                self._net = load_onnx_net(self.model_path)
                 self._net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
                 self._net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
                 log.info("Модель детекции загружена: %s", self.model_path)
-            except Exception:
-                log.exception("Не удалось загрузить модель детекции")
+            except Exception as exc:
+                self.load_error = f"{type(exc).__name__}: {exc}"
+                log.exception("Не удалось загрузить модель детекции %s: %s", self.model_path, self.load_error)
                 self._net = None
 
     @property
@@ -164,7 +176,8 @@ class ObjectDetector:
     def status_text(self) -> str:
         if not self.available:
             where = str(self.model_path) if self.model_path else "файл не найден"
-            return f"Модель не загружена ({where})"
+            detail = self.load_error or "причина неизвестна"
+            return f"Модель не загружена ({where}): {detail}"
         if not self.last_infer_at:
             return f"Модель загружена: {self.model_path}. Проверок ещё не было."
         stamp = __import__("datetime").datetime.fromtimestamp(self.last_infer_at).strftime("%H:%M:%S")
