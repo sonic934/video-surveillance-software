@@ -37,6 +37,28 @@ def _channel_label(camera: Camera | None, channel_index: int | None) -> str:
     return f"канал {channel_index + 1}"
 
 
+def recording_list_label(camera: Camera | None, camera_name: str, channel_index: int | None) -> str:
+    """Подпись записи: «IP-Camera / верх», без повторного имени камеры."""
+    name = camera.name if camera is not None else camera_name
+    if channel_index is None:
+        if camera is not None and len(camera.channels()) > 1:
+            return f"{name} / весь кадр"
+        return name
+    channel_name = _channel_label(camera, channel_index)
+    prefix = f"{name} / "
+    if channel_name == name or channel_name.startswith(prefix):
+        return channel_name
+    return f"{prefix}{channel_name}"
+
+
+def preferred_channel_index(channel_indexes: list[int | None]) -> int | None:
+    """Канал, который стоит выбрать, если записей всего кадра нет."""
+    indexes = sorted({index for index in channel_indexes if index is not None})
+    if not indexes:
+        return None
+    return indexes[0]
+
+
 def _format_clock(seconds: float) -> str:
     total = max(0, int(seconds))
     hours, rem = divmod(total, 3600)
@@ -159,6 +181,20 @@ class PlaybackWidget(QWidget):
         self.channel_combo.blockSignals(False)
         self._sync_title()
 
+    def _select_channel_index(self, index: int) -> bool:
+        camera = self._current_camera()
+        if camera is None:
+            return False
+        for channel in camera.channels():
+            if channel.index != index:
+                continue
+            position = self.channel_combo.findData(channel.key)
+            if position < 0:
+                return False
+            self.channel_combo.setCurrentIndex(position)
+            return True
+        return False
+
     def _channel_changed(self) -> None:
         key = self.channel_combo.currentData()
         camera = self._current_camera()
@@ -199,19 +235,24 @@ class PlaybackWidget(QWidget):
         items = list_recordings(self.storage, camera_id=camera_id or None, date_key=date_key or None)
         cameras = {camera.id: camera for camera in self.cameras}
         selected = self.current_channel.index if self.current_channel is not None else None
+        camera = self._current_camera()
         if camera_id and selected is not None:
             items = [item for item in items if item.channel_index in (None, selected)]
-        elif camera_id and selected is None and self._current_camera() and len(self._current_camera().channels()) > 1:
+        elif camera_id and selected is None and camera is not None and len(camera.channels()) > 1:
             whole = [item for item in items if item.channel_index is None]
-            items = whole or items
+            if whole:
+                items = whole
+            else:
+                channel_index = preferred_channel_index([item.channel_index for item in items])
+                if channel_index is not None and self._select_channel_index(channel_index):
+                    return
+                items = [item for item in items if item.channel_index is not None]
         for item in items:
             start = item.started_at.strftime("%H:%M:%S")
             end = (item.ended_at or item.started_at).strftime("%H:%M:%S")
             duration = _format_duration(((item.ended_at or item.started_at) - item.started_at).total_seconds())
-            camera = cameras.get(item.camera_id)
-            camera_name = camera.name if camera else item.camera_name
-            channel_name = _channel_label(camera, item.channel_index)
-            label = f"{camera_name} / {channel_name}" if channel_name else camera_name
+            item_camera = cameras.get(item.camera_id)
+            label = recording_list_label(item_camera, item.camera_name, item.channel_index)
             text = f"{start}–{end}, {duration}  {label}"
             widget_item = QListWidgetItem(text)
             widget_item.setToolTip(text)
