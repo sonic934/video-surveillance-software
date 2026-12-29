@@ -133,8 +133,8 @@ class SettingsPage(QWidget):
         self.auto_connect = QCheckBox("Подключать камеры при запуске")
         self.raise_priority = QCheckBox("Повышенный приоритет процесса")
         self.raise_priority.setToolTip(
-            "Windows отдаёт программе чуть больше процессорного времени, "
-            "когда система загружена. Можно не включать."
+            "По умолчанию выключено. Если включить, Windows ставит приоритет AboveNormal, "
+            "не выше. Потоки декодирования остаются с обычным приоритетом."
         )
         self.show_timestamp = QCheckBox("Показывать время поверх видео")
         self.show_timestamp.setToolTip(

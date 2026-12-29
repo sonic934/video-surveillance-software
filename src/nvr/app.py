@@ -12,7 +12,9 @@ from pathlib import Path
 from nvr import __app_name__
 from nvr.bootlog import boot_log, setup_logging, show_crash_dialog
 from nvr.paths import app_data_dir, default_snapshot_dir, default_storage_dir
-from nvr.single_instance import acquire_single_instance
+from nvr.shutdown import enable_exit_watchdog
+from nvr.single_instance import acquire_single_instance, release_single_instance
+from nvr.winjob import install_kill_on_close_job
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +48,8 @@ def _run(argv: list[str] | None) -> int:
     args = parse_args(argv)
     if not acquire_single_instance():
         return 0
+    install_kill_on_close_job()
+    enable_exit_watchdog()
 
     from PySide6.QtWidgets import QApplication
 
@@ -90,4 +94,6 @@ def _run(argv: list[str] | None) -> int:
     window.schedule_startup_update_check()
     if not args.demo:
         save_settings(settings, config_path)
-    return app.exec()
+    code = app.exec()
+    release_single_instance()
+    os._exit(code if isinstance(code, int) else 0)

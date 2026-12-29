@@ -42,6 +42,8 @@ from nvr.streams.manager import StreamManager, channel_quality, needed_qualities
 from nvr.streams.presenter import LivePresenter, TileTarget
 from nvr.paths import default_snapshot_dir
 from nvr.recorder.storage import archive_usage_gb
+from nvr.shutdown import arm_exit_watchdog
+from nvr.single_instance import release_single_instance
 from nvr.sysinfo import apply_process_priority, cpu_percent, process_ram_mb
 from nvr.ui.camera_dialog import CameraDialog
 from nvr.ui.camera_tree import CameraTree
@@ -1072,9 +1074,32 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        self._persist()
-        self.playback.stop()
-        self.presenter.stop()
-        self.streams.stop_all()
-        self.recorder.shutdown()
+        if getattr(self, "_closing", False):
+            event.accept()
+            return
+        self._closing = True
+        self.hide()
+        self.stats_timer.stop()
+        self.frame_timer.stop()
+        arm_exit_watchdog(3.0)
+        self.presenter.request_stop()
+        self.streams.request_stop_all()
+        self.recorder.request_shutdown()
+        for worker in (self._probe_worker, self._update_worker):
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+                worker.wait(200)
+        try:
+            self._persist()
+        except Exception:
+            log.exception("Не удалось сохранить настройки при выходе")
+        try:
+            self.playback.stop()
+        except Exception:
+            log.exception("Не удалось закрыть архив")
+        self.presenter.stop(timeout=0.4)
+        self.streams.stop_all(timeout=0.8)
+        self.recorder.shutdown(wait_s=1.5)
+        release_single_instance()
+        event.accept()
         super().closeEvent(event)

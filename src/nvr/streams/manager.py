@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 
 import numpy as np
@@ -110,9 +111,13 @@ class CameraStream:
                 decoder.start()
         self._publish_status()
 
-    def stop(self) -> None:
+    def request_stop(self) -> None:
         for decoder in list(self.decoders.values()):
-            decoder.stop()
+            decoder.request_stop()
+
+    def stop(self, timeout: float = 0.4) -> None:
+        for decoder in list(self.decoders.values()):
+            decoder.stop(timeout=timeout)
         self.decoders.clear()
         self.decoder_status.clear()
         self.status = "stopped"
@@ -216,12 +221,22 @@ class StreamManager:
         if stream:
             stream.stop()
 
-    def stop_all(self) -> None:
+    def request_stop_all(self) -> None:
+        with self._lock:
+            streams = list(self._streams.values())
+        for stream in streams:
+            stream.request_stop()
+
+    def stop_all(self, timeout: float = 1.5) -> None:
         with self._lock:
             streams = list(self._streams.values())
             self._streams.clear()
         for stream in streams:
-            stream.stop()
+            stream.request_stop()
+        deadline = time.time() + max(0.0, timeout)
+        for stream in streams:
+            remain = max(0.0, deadline - time.time())
+            stream.stop(timeout=remain)
 
     def sync(self, cameras: list[Camera], quality_by_camera: dict[str, str | set[str]] | None = None) -> None:
         quality_by_camera = quality_by_camera or {}

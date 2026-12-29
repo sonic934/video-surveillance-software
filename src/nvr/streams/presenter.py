@@ -100,10 +100,13 @@ class LivePresenter:
         self._thread = threading.Thread(target=self._run, name="live-presenter", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def request_stop(self) -> None:
+        self._stop.set()
+
+    def stop(self, timeout: float = 0.8) -> None:
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=max(0.0, timeout))
         self._thread = None
 
     def set_targets(self, targets: list[TileTarget]) -> None:
@@ -128,6 +131,7 @@ class LivePresenter:
             return keys
 
     def _run(self) -> None:
+        _set_thread_normal_priority()
         while not self._stop.is_set():
             started = time.time()
             try:
@@ -196,3 +200,16 @@ class LivePresenter:
         if fired:
             with self._lock:
                 self._motion_keys.extend(fired)
+
+
+def _set_thread_normal_priority() -> None:
+    import sys
+
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 0)
+    except Exception:
+        pass

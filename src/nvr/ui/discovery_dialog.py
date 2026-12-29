@@ -97,6 +97,13 @@ class DiscoveryDialog(QDialog):
         self.btn_search.setEnabled(True)
         self.status.setText(f"Ошибка поиска: {message}")
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        worker = self.worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            worker.wait(300)
+        super().closeEvent(event)
+
     def selected_camera(self) -> Camera | None:
         row = self.table.currentRow()
         if row < 0 or row >= len(self.devices):

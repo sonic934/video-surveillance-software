@@ -16,7 +16,10 @@ from nvr.mediaio import open_capture
 log = logging.getLogger(__name__)
 
 # TCP надёжнее UDP для большинства ONVIF-камер.
-os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;5000000")
+os.environ.setdefault(
+    "OPENCV_FFMPEG_CAPTURE_OPTIONS",
+    "rtsp_transport;tcp|stimeout;2000000|rw_timeout;2000000",
+)
 
 
 class StreamDecoder:
@@ -59,10 +62,13 @@ class StreamDecoder:
         self._thread = threading.Thread(target=self._run, name=f"decode-{self.name}", daemon=True)
         self._thread.start()
 
-    def stop(self, timeout: float = 2.0) -> None:
+    def request_stop(self) -> None:
+        self._stop.set()
+
+    def stop(self, timeout: float = 0.4) -> None:
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=timeout)
+            self._thread.join(timeout=max(0.0, timeout))
         self._set_status("stopped")
 
     def _set_status(self, status: str) -> None:
@@ -84,6 +90,7 @@ class StreamDecoder:
         if not capture.isOpened():
             capture.release()
             return None
+        _limit_capture_waits(capture)
         try:
             capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         except Exception:
@@ -92,6 +99,7 @@ class StreamDecoder:
         return capture
 
     def _run(self) -> None:
+        _set_thread_normal_priority()
         delay = self.reconnect_delay
         while not self._stop.is_set():
             self._set_status("connecting")
@@ -149,6 +157,36 @@ class StreamDecoder:
         self._set_status("stopped")
 
 
+def _set_thread_normal_priority() -> None:
+    if not sys_platform_win():
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 0)
+    except Exception:
+        pass
+
+
+def _limit_capture_waits(capture) -> None:
+    for prop, value in (
+        (getattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC", None), 3000),
+        (getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", None), 2000),
+    ):
+        if prop is None:
+            continue
+        try:
+            capture.set(prop, value)
+        except Exception:
+            pass
+
+
+def sys_platform_win() -> bool:
+    import sys
+
+    return sys.platform == "win32"
+
+
 class _HwCapture:
     """Обёртка аппаратного декодера PyAV с тем же read(), что у VideoCapture."""
 
@@ -197,13 +235,13 @@ def _open_hw_capture(url: str):
     except Exception:
         av = None
         HWAccel = None
-    options = {"rtsp_transport": "tcp", "stimeout": "5000000", "rw_timeout": "5000000"}
+    options = {"rtsp_transport": "tcp", "stimeout": "2000000", "rw_timeout": "2000000"}
     if av is not None and HWAccel is not None:
         for device in ("d3d11va", "dxva2"):
             container = None
             try:
                 hwaccel = HWAccel(device_type=device, allow_software_fallback=False)
-                container = av.open(url, options=options, hwaccel=hwaccel, timeout=5.0)
+                container = av.open(url, options=options, hwaccel=hwaccel, timeout=(3.0, 2.0))
                 capture = _HwCapture(container, device)
                 ok, frame = capture.read()
                 if not ok or frame is None:
@@ -229,6 +267,7 @@ def _open_hw_capture(url: str):
             accel = capture.get(cv2.CAP_PROP_HW_ACCELERATION)
             if accel and accel != cv2.VIDEO_ACCELERATION_NONE:
                 log.info("Поток: OpenCV аппаратное декодирование, режим %s", int(accel))
+                _limit_capture_waits(capture)
                 try:
                     capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 except Exception:

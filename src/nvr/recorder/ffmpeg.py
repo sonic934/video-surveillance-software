@@ -182,7 +182,7 @@ def build_record_command(
         "error",
     ]
     if str(rtsp_url).lower().startswith("rtsp://"):
-        command += ["-rtsp_transport", "tcp"]
+        command += ["-rtsp_transport", "tcp", "-rw_timeout", "2000000"]
     elif not str(rtsp_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
     command += [
@@ -235,7 +235,7 @@ def build_channel_record_command(
         "error",
     ]
     if str(source_url).lower().startswith("rtsp://"):
-        command += ["-rtsp_transport", "tcp"]
+        command += ["-rtsp_transport", "tcp", "-rw_timeout", "2000000"]
     elif not str(source_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
     command += [

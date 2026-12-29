@@ -22,7 +22,7 @@ def apply_process_priority(enabled: bool) -> None:
     try:
         import ctypes
 
-        above_normal = 0x00008000
+        above_normal = 0x00008000  # ABOVE_NORMAL_PRIORITY_CLASS, не HIGH_PRIORITY_CLASS
         normal = 0x00000020
         handle = ctypes.windll.kernel32.GetCurrentProcess()
         ctypes.windll.kernel32.SetPriorityClass(handle, above_normal if enabled else normal)

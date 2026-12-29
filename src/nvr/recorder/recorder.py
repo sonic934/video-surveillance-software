@@ -30,6 +30,7 @@ from nvr.recorder.ffmpeg import (
 )
 from nvr.recorder.motion import MotionDetector
 from nvr.recorder.storage import EMERGENCY_FREE_GB, cleanup_storage, free_gb
+from nvr.winjob import assign_child, stop_child
 from nvr.winproc import hidden_kwargs
 
 log = logging.getLogger(__name__)
@@ -226,6 +227,7 @@ class RecordJob:
                     stderr=subprocess.PIPE,
                     **hidden_kwargs(),
                 )
+                assign_child(self.process.pid)
                 self.recording = True
                 self._started_at = time.time()
                 self.last_error = ""
@@ -242,39 +244,25 @@ class RecordJob:
                 self.recording = False
                 log.exception("Не удалось запустить запись %s", self.target.name)
 
-    def stop(self) -> None:
+    def request_stop(self) -> subprocess.Popen | None:
         self._want_recording = False
         self._pending_start = False
         with self._lock:
             proc = self.process
             self.process = None
             self.recording = False
-        if not proc:
-            return
-        try:
-            if proc.poll() is None and proc.stdin:
-                try:
-                    proc.stdin.write(b"q\n")
-                    proc.stdin.flush()
-                except OSError:
-                    pass
+        if proc is not None and proc.poll() is None and proc.stdin:
             try:
-                proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=2)
-        except OSError:
-            log.exception("Ошибка остановки записи %s", self.target.name)
-        finally:
-            if proc.stdin:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
+                proc.stdin.write(b"q\n")
+                proc.stdin.flush()
+            except OSError:
+                pass
+        return proc
+
+    def stop(self, wait_s: float = 1.5) -> None:
+        proc = self.request_stop()
+        if proc is not None:
+            stop_child(proc, wait_s=wait_s)
 
     def tag_new_files(self) -> None:
         root = camera_dir(self.storage_root(), self.camera.id, self.camera.name)
@@ -373,6 +361,7 @@ class RecorderService:
         self._thread: threading.Thread | None = None
         self.disk_blocked = False
         self.force_stop = False
+        self._stopping_procs: list[subprocess.Popen] = []
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -381,14 +370,25 @@ class RecorderService:
         self._thread = threading.Thread(target=self._loop, name="recorder-service", daemon=True)
         self._thread.start()
 
-    def shutdown(self) -> None:
+    def request_shutdown(self) -> list[subprocess.Popen]:
         self._stop.set()
         with self._jobs_lock:
             jobs = list(self.jobs.values())
         for job in jobs:
-            job.stop()
+            proc = job.request_stop()
+            if proc is not None and proc not in self._stopping_procs:
+                self._stopping_procs.append(proc)
+        return list(self._stopping_procs)
+
+    def shutdown(self, wait_s: float = 1.5) -> None:
+        procs = self.request_shutdown()
+        self._stopping_procs = []
+        deadline = time.time() + max(0.1, wait_s)
+        for proc in procs:
+            remain = max(0.05, deadline - time.time())
+            stop_child(proc, wait_s=remain)
         if self._thread:
-            self._thread.join(timeout=3)
+            self._thread.join(timeout=0.4)
 
     def sync(self, cameras: list[Camera], settings: RecordingSettings) -> None:
         self.settings = settings
@@ -438,6 +438,15 @@ class RecorderService:
             return bool(whole and whole.recording)
 
     def _loop(self) -> None:
+        try:
+            import sys
+
+            if sys.platform == "win32":
+                import ctypes
+
+                ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 0)
+        except Exception:
+            pass
         last_cleanup = 0.0
         while not self._stop.is_set():
             with self._jobs_lock:
