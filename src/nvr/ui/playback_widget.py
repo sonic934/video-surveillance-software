@@ -112,7 +112,7 @@ WEEKDAYS_RU = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 class LegendWidget(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumWidth(250)
+        self.setMinimumWidth(292)
         self.setFixedHeight(22)
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -126,7 +126,7 @@ class LegendWidget(QWidget):
             painter.drawRoundedRect(x, 7, 18, 8, 4, 4)
             painter.setPen(QColor("#d5e2ef"))
             painter.drawText(x + 24, 16, label)
-            x += 78
+            x += 24 + painter.fontMetrics().horizontalAdvance(label) + 16
 
 
 class RecordingCalendar(QWidget):
@@ -177,10 +177,11 @@ class RecordingCalendar(QWidget):
                 painter.drawRoundedRect(rect_x + 4, rect_y, int(cell_w) - 8, 20, 6, 6)
             painter.setPen(QColor("#e7eef7") if date.month() == self.month else QColor("#5c6b7c"))
             painter.drawText(rect_x, rect_y, int(cell_w), 16, Qt.AlignmentFlag.AlignCenter, str(date.day()))
-            if date.toString("yyyy-MM-dd") in self.recorded_days:
+            day_key = f"{date.year():04d}-{date.month():02d}-{date.day():02d}"
+            if day_key in self.recorded_days:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor("#3ddc84"))
-                painter.drawEllipse(rect_x + int(cell_w / 2) - 2, rect_y + 16, 4, 4)
+                painter.drawEllipse(rect_x + int(cell_w / 2) - 3, rect_y + 15, 6, 6)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.position().y() < 24:
@@ -252,7 +253,14 @@ class TimelineWidget(QWidget):
         right = self.width() - 12
         width = max(1, right - left)
         painter.setPen(QColor("#8ea4bb"))
-        step = 2 if self.view_hours > 6 else 1 if self.view_hours > 2 else 0.25
+        label_w = painter.fontMetrics().horizontalAdvance("00:00") + 18
+        max_labels = max(2, width // max(1, label_w))
+        raw_step = self.view_hours / max(1, max_labels - 1)
+        step = 2.0
+        for candidate in (0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0):
+            if candidate + 1e-6 >= raw_step:
+                step = candidate
+                break
         hour = self.view_start
         ticks: list[tuple[int, str]] = []
         while hour <= self.view_start + self.view_hours + 0.001:
@@ -262,20 +270,22 @@ class TimelineWidget(QWidget):
             total_min = int(round(hour * 60))
             ticks.append((x, f"{total_min // 60:02d}:{total_min % 60:02d}"))
             hour += step
+        end_hour = self.view_start + self.view_hours
+        if not ticks or abs((self.view_start + step * (len(ticks) - 1)) - end_hour) > 0.001:
+            end_x = left + width
+            end_min = int(round(end_hour * 60))
+            ticks.append((end_x, f"{end_min // 60:02d}:{end_min % 60:02d}"))
+            painter.setPen(QColor("#243244"))
+            painter.drawLine(end_x, 22, end_x, self.height() - 8)
         painter.setPen(QColor("#c5d4e4"))
-        drawn: list[tuple[int, int]] = []
-        order = list(range(len(ticks)))
-        if len(order) > 2:
-            order = [0, len(ticks) - 1, *range(1, len(ticks) - 1)]
-        for index in order:
-            x, label = ticks[index]
+        last_right = -100
+        for x, label in ticks:
             text_w = painter.fontMetrics().horizontalAdvance(label)
             text_x = min(max(4, x - text_w // 2), max(4, self.width() - text_w - 4))
-            text_r = text_x + text_w
-            if any(text_x < right + 8 and text_r > left_x - 8 for left_x, right in drawn):
+            if text_x < last_right + 10:
                 continue
             painter.drawText(text_x, 16, label)
-            drawn.append((text_x, text_r))
+            last_right = text_x + text_w
         row_h = 26
         for index, (name, segments) in enumerate(self.rows):
             y = 28 + index * row_h
@@ -472,9 +482,15 @@ class PlaybackWidget(QWidget):
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setColumnCount(2)
-        self.tree.setColumnWidth(0, 210)
+        self.tree.setColumnWidth(0, 236)
+        self.tree.setColumnWidth(1, 28)
         self.tree.setMinimumHeight(196)
         self.tree.setUniformRowHeights(True)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
+        self.tree.header().setSectionResizeMode(1, self.tree.header().ResizeMode.Fixed)
         self.tree.itemChanged.connect(self._tree_changed)
         self._online_ids: set[str] = set()
         side_layout.addWidget(self.tree, 1)
@@ -582,7 +598,9 @@ class PlaybackWidget(QWidget):
                 first = cell["segments"][0].started_at
                 break
         self.seek(first or start)
-        self.calendar.set_recorded_days(days_with_recordings(self.storage))
+        marked = days_with_recordings(self.storage)
+        marked.update(segment.started_at.strftime("%Y-%m-%d") for cell in self.cells for segment in cell["segments"])
+        self.calendar.set_recorded_days(marked)
 
     def seek(self, moment: datetime) -> None:
         self.playhead = moment
