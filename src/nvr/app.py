@@ -57,9 +57,11 @@ def _run(argv: list[str] | None) -> int:
     from nvr.autostart import sync_from_settings
     from nvr.config import load_settings, save_settings
     from nvr.demo import demo_cameras
+    from nvr.ui.login_dialog import LoginDialog
     from nvr.ui.main_window import MainWindow
     from nvr.ui.theme import install_calendar_arrows, stylesheet
     from nvr.ui.tray import app_icon
+    from nvr.users import auth_enabled
 
     log.info("Настройки и интерфейс загружаются")
     config_path = Path(args.config) if args.config else None
@@ -96,7 +98,25 @@ def _run(argv: list[str] | None) -> int:
     install_calendar_arrows(app)
     window = MainWindow(runtime, demo=args.demo)
     window.start_in_tray = bool(args.tray)
-    if args.tray and window._tray_ready():
+    if auth_enabled() and not args.demo:
+        if args.tray and window._tray_ready():
+            window.start_runtime()
+            window.locked = True
+            window.hide_to_tray()
+            log.info("Запуск в области уведомлений, окно заблокировано")
+        else:
+            dialog = LoginDialog()
+            if dialog.exec() != dialog.DialogCode.Accepted or dialog.user is None:
+                log.info("Вход отменён")
+                release_single_instance()
+                return 0
+            window.set_user(dialog.user)
+            window.show()
+            window.raise_()
+            window.activateWindow()
+            log.info("Главное окно показано")
+            window.start_runtime()
+    elif args.tray and window._tray_ready():
         window.start_runtime()
         window.hide_to_tray()
         log.info("Запуск в области уведомлений")

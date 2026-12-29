@@ -59,6 +59,10 @@ class DevicesPage(QWidget):
         self.btn_delete.clicked.connect(self._delete)
         self._ids: list[str] = []
 
+    def set_editable(self, enabled: bool) -> None:
+        for btn in (self.btn_discover, self.btn_add, self.btn_edit, self.btn_connect, self.btn_delete):
+            btn.setEnabled(enabled)
+
     def set_cameras(self, cameras: list[Camera]) -> None:
         self._ids = [c.id for c in cameras]
         self.table.setRowCount(0)

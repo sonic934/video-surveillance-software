@@ -797,7 +797,12 @@ class PlaybackWidget(QWidget):
         if callable(bar):
             bar().showMessage(text, 6000)
 
+    def set_export_enabled(self, enabled: bool) -> None:
+        self.btn_export.setEnabled(enabled)
+
     def export_selected(self) -> None:
+        if not self.btn_export.isEnabled():
+            return
         if not self.cells:
             return
         cell = self.cells[min(self.selected_index, len(self.cells) - 1)]

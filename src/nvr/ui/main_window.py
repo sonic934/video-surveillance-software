@@ -24,6 +24,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from nvr.access import (
+    PERM_ARCHIVE_EXPORT,
+    PERM_CAMERAS,
+    PERM_PTZ,
+    PERM_RECORD,
+    PERM_SETTINGS,
+    PERM_SNAPSHOT,
+    ROLE_LABELS,
+    role_allows,
+)
 from nvr.autostart import set_enabled as set_autostart
 from nvr.config import save_settings
 from nvr.mediaio import write_image
@@ -55,8 +65,10 @@ from nvr.ui.discovery_dialog import DiscoveryDialog
 from nvr.ui.live_grid import LiveGrid
 from nvr.ui.playback_widget import PlaybackWidget
 from nvr.ui.ptz_panel import PtzPanel
+from nvr.ui.login_dialog import LoginDialog
 from nvr.ui.settings_page import SettingsPage
 from nvr.ui.tray import TrayController, app_icon
+from nvr.users import User, auth_enabled
 from nvr.ui.update_dialog import CheckWorker, offer_update
 from nvr.ui.icons import set_button_icon, svg_icon
 from nvr.ui import strings as S
@@ -173,6 +185,8 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._tray: TrayController | None = None
         self.start_in_tray = False
+        self.current_user: User | None = None
+        self.locked = False
         self.streams = StreamManager()
         self.recorder = RecorderService(settings.recording)
         self.presenter = LivePresenter(self.streams, self.recorder)
@@ -227,6 +241,7 @@ class MainWindow(QMainWindow):
         cpu_percent()
         self._refresh_all()
         self._setup_tray()
+        self.apply_access()
 
     def start_runtime(self) -> None:
         """Фоновые службы после показа окна: запись, потоки, статистика диска."""
@@ -632,7 +647,7 @@ class MainWindow(QMainWindow):
 
     def _update_ptz_panel(self) -> None:
         camera = self.camera_by_id(self.selected_camera_id)
-        enabled = bool(camera and camera.ptz_supported)
+        enabled = bool(camera and camera.ptz_supported and self.can(PERM_PTZ))
         self.ptz.set_enabled_ptz(enabled)
         if enabled and camera and camera.host and camera.host != "demo":
             if self._ptz_client is not None and self._ptz_camera_id == camera.id:
@@ -673,6 +688,8 @@ class MainWindow(QMainWindow):
         self.ptz.set_presets([])
 
     def _run_ptz(self, action: str, payload: tuple = ()) -> None:
+        if not self.can(PERM_PTZ):
+            return
         if self.demo or not self._ptz_client:
             return
         worker = PtzCommandWorker(self._ptz_client, action, payload, self)
@@ -707,6 +724,8 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def add_camera(self) -> None:
+        if not self._require(PERM_CAMERAS):
+            return
         dialog = CameraDialog(parent=self)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
@@ -717,6 +736,8 @@ class MainWindow(QMainWindow):
         self._finish_add_camera(camera)
 
     def edit_camera(self, camera_id: str) -> None:
+        if not self._require(PERM_CAMERAS):
+            return
         camera = self.camera_by_id(camera_id)
         if not camera:
             return
@@ -729,6 +750,8 @@ class MainWindow(QMainWindow):
         self._start_streams()
 
     def delete_camera(self, camera_id: str) -> None:
+        if not self._require(PERM_CAMERAS):
+            return
         if QMessageBox.question(self, S.DELETE, S.CONFIRM_DELETE) != QMessageBox.StandardButton.Yes:
             return
         self.settings.cameras = [c for c in self.settings.cameras if c.id != camera_id]
@@ -738,6 +761,8 @@ class MainWindow(QMainWindow):
         self._start_streams()
 
     def discover_cameras(self) -> None:
+        if not self._require(PERM_CAMERAS):
+            return
         dialog = DiscoveryDialog(self)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
@@ -747,6 +772,8 @@ class MainWindow(QMainWindow):
         self._probe_camera(camera, add_after=True)
 
     def connect_camera(self, camera_id: str) -> None:
+        if not self._require(PERM_CAMERAS):
+            return
         camera = self.camera_by_id(camera_id)
         if not camera:
             return
@@ -794,6 +821,8 @@ class MainWindow(QMainWindow):
         self._start_streams()
 
     def take_snapshot(self) -> None:
+        if not self._require(PERM_SNAPSHOT):
+            return
         try:
             self._save_snapshot()
         except Exception as exc:
@@ -831,6 +860,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{S.SNAPSHOT_SAVED}: {path}", 6000)
 
     def toggle_record(self) -> None:
+        if not self._require(PERM_RECORD):
+            return
         if self._recording_requested():
             if self.settings.recording.mode != "off":
                 self._record_mode_before_stop = self.settings.recording.mode
@@ -868,6 +899,8 @@ class MainWindow(QMainWindow):
         save_settings(self.settings)
 
     def save_settings_page(self) -> None:
+        if not self._require(PERM_SETTINGS):
+            return
         self.settings_page.apply_to(self.settings)
         self.recorder.force_stop = self.settings.recording.mode == "off"
         if self.settings.recording.mode != "off":
@@ -884,6 +917,11 @@ class MainWindow(QMainWindow):
         self.recorder.enforce_storage()
         self._apply_tile_flags()
         self._refresh_archive_usage(force=True)
+        self.settings_page.reload_users()
+        if auth_enabled() and self.current_user is None:
+            self.ensure_unlocked()
+        else:
+            self.apply_access()
         QMessageBox.information(self, S.TAB_SETTINGS, S.SETTINGS_SAVED)
 
     def _update_stats(self) -> None:
@@ -950,6 +988,8 @@ class MainWindow(QMainWindow):
         return self._camera_recording_on(camera)
 
     def _toggle_channel_record(self, camera: Camera, index: int) -> None:
+        if not self._require(PERM_RECORD):
+            return
         if not camera.records_per_channel():
             self._toggle_camera_record(camera)
             return
@@ -1028,6 +1068,8 @@ class MainWindow(QMainWindow):
         self._refresh_all()
 
     def _toggle_camera_record(self, camera: Camera) -> None:
+        if not self._require(PERM_RECORD):
+            return
         if camera.records_per_channel():
             count = len(camera.channels())
             if self._camera_recording_on(camera):
@@ -1192,6 +1234,7 @@ class MainWindow(QMainWindow):
         tray = TrayController(self)
         tray.action_open.triggered.connect(self.restore_from_tray)
         tray.action_record.triggered.connect(self.toggle_record)
+        tray.action_lock.triggered.connect(self.lock_session)
         tray.action_quit.triggered.connect(self.request_quit)
         tray.show()
         tray.set_recording(self._recording_requested())
@@ -1209,16 +1252,84 @@ class MainWindow(QMainWindow):
         app.setQuitOnLastWindowClosed(not hide)
 
     def hide_to_tray(self) -> None:
+        if auth_enabled():
+            self.locked = True
         self.hide()
         if self._tray is not None:
             self._tray.set_recording(self._recording_requested())
 
     def restore_from_tray(self) -> None:
+        if not self.ensure_unlocked():
+            return
         self.showNormal()
         self.raise_()
         self.activateWindow()
 
+    def lock_session(self) -> None:
+        if not auth_enabled():
+            return
+        self.locked = True
+        self.current_user = None
+        self.apply_access()
+        self.hide_to_tray()
+
+    def set_user(self, user: User | None) -> None:
+        self.current_user = user
+        self.locked = False
+        self.apply_access()
+
+    def can(self, permission: str) -> bool:
+        if not auth_enabled():
+            return True
+        if self.locked or self.current_user is None:
+            return False
+        return role_allows(self.current_user.role, permission)
+
+    def _require(self, permission: str) -> bool:
+        if self.can(permission):
+            return True
+        QMessageBox.warning(self, "Доступ", "Недостаточно прав для этого действия.")
+        return False
+
+    def apply_access(self) -> None:
+        cameras = self.can(PERM_CAMERAS)
+        settings = self.can(PERM_SETTINGS)
+        record = self.can(PERM_RECORD)
+        export = self.can(PERM_ARCHIVE_EXPORT)
+        self.btn_discover.setEnabled(cameras)
+        self.btn_add.setEnabled(cameras)
+        self.devices.set_editable(cameras)
+        self.settings_page.setEnabled(settings)
+        self.settings_page.btn_save.setEnabled(settings)
+        self.settings_page.set_users_enabled(settings)
+        self.btn_record.setEnabled(record)
+        self.playback.set_export_enabled(export)
+        if self._tray is not None:
+            self._tray.action_record.setEnabled(record)
+            self._tray.action_lock.setEnabled(auth_enabled())
+        self._update_ptz_panel()
+        if self.current_user is not None:
+            role = ROLE_LABELS.get(self.current_user.role, self.current_user.role)
+            self.setWindowTitle(f"{S.APP_TITLE} — {self.current_user.username} ({role})")
+        else:
+            self.setWindowTitle(S.APP_TITLE)
+
+    def ensure_unlocked(self) -> bool:
+        if not auth_enabled():
+            self.locked = False
+            return True
+        if not self.locked and self.current_user is not None:
+            return True
+        dialog = LoginDialog(self if self.isVisible() else None, unlock=True)
+        if dialog.exec() != dialog.DialogCode.Accepted or dialog.user is None:
+            return False
+        self.set_user(dialog.user)
+        return True
+
     def request_quit(self) -> None:
+        if auth_enabled() and (self.locked or self.current_user is None):
+            if not self.ensure_unlocked():
+                return
         self._force_quit = True
         self._apply_quit_policy()
         self.close()
