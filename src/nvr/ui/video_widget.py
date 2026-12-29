@@ -108,12 +108,16 @@ class VideoWidget(QWidget):
             painter.drawText(14, 24, self.title)
         if self.recording:
             rec_x = 18 + title_w
-            if rec_x + 44 < right_limit:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#ff3b4e"))
-                painter.drawRoundedRect(rec_x, 10, 42, 18, 4, 4)
-                painter.setPen(QColor("#ffffff"))
-                painter.drawText(rec_x + 7, 23, "REC")
+            rec_y = 10
+            if rec_x + 44 >= right_limit:
+                # Метка времени и адрес не должны прятать индикатор записи.
+                rec_x = 8
+                rec_y = max(32, self.height() - 28)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#ff3b4e"))
+            painter.drawRoundedRect(rec_x, rec_y, 42, 18, 4, 4)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(rec_x + 7, rec_y + 13, "REC")
         if right:
             chip_x = max(8, self.width() - right_w - 8)
             painter.setPen(Qt.PenStyle.NoPen)

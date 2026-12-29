@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from nvr import __version__
 from nvr.models import AppSettings
-from nvr.recorder.storage import EMERGENCY_FREE_GB, archive_usage_gb
+from nvr.recorder.storage import EMERGENCY_FREE_GB, archive_usage_bytes, format_archive_usage
 from nvr.ui import strings as S
 from nvr.update import GITHUB_OWNER, GITHUB_REPO
 
@@ -202,8 +202,8 @@ class SettingsPage(QWidget):
         return settings
 
     def refresh_usage(self, storage_path: str, quota_gb: float) -> None:
-        used = archive_usage_gb(Path(storage_path)) if storage_path else 0.0
-        self.usage_label.setText(f"Архив: {used:.1f} из {float(quota_gb):.0f} ГБ")
+        used = archive_usage_bytes(Path(storage_path)) if storage_path else 0
+        self.usage_label.setText(format_archive_usage(used, float(quota_gb)))
 
     def _browse_storage(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Папка архива", self.storage.text())

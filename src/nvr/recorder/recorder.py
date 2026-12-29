@@ -30,6 +30,8 @@ from nvr.recorder.ffmpeg import (
 )
 from nvr.recorder.motion import MotionDetector
 from nvr.recorder.storage import EMERGENCY_FREE_GB, cleanup_storage, free_gb
+
+NO_OUTPUT_SECONDS = 8.0
 from nvr.winjob import assign_child, stop_child
 from nvr.winproc import hidden_kwargs
 
@@ -324,6 +326,45 @@ class RecordJob:
         if self.mode in ("motion", "both") and self.recording and self.mode != "both":
             if time.time() > self.motion_until:
                 self.stop()
+        self._fail_if_silent()
+
+    def _fail_if_silent(self) -> None:
+        """Если ffmpeg жив, но файл так и не появился, запись считается сорванной."""
+        with self._lock:
+            proc = self.process
+            started = self._started_at
+        if proc is None or proc.poll() is not None or not started:
+            return
+        if time.time() - started < NO_OUTPUT_SECONDS:
+            return
+        if self._has_output_since(started):
+            return
+        self.last_error = self.last_error or "FFmpeg не создал файл записи"
+        log.warning("Запись %s не пишет файл уже %.0f с: %s", self.target.name, NO_OUTPUT_SECONDS, self.last_error)
+        self.stop()
+        self._retry_after = time.time() + 2.0
+        if self.mode in ("continuous", "both"):
+            self._want_recording = True
+
+    def _has_output_since(self, started: float) -> bool:
+        root = camera_dir(self.storage_root(), self.camera.id, self.camera.name)
+        if not root.exists():
+            return False
+        for path in root.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in {".mkv", ".mp4"}:
+                continue
+            if self.target.channel_index is None:
+                if not path.name.startswith(self.camera.id + "_") or "_ch" in path.stem:
+                    continue
+            elif not path.name.startswith(f"{self.camera.id}_ch{self.target.channel_index}_"):
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if stat.st_size > 0 and stat.st_mtime >= started - 2:
+                return True
+        return False
 
     def _drain_stderr(self, proc: subprocess.Popen) -> None:
         stream = proc.stderr
@@ -370,6 +411,7 @@ class RecorderService:
         self.disk_blocked = False
         self.force_stop = False
         self._stopping_procs: list[tuple[float, subprocess.Popen]] = []
+        self._wake = threading.Event()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -377,6 +419,20 @@ class RecorderService:
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="recorder-service", daemon=True)
         self._thread.start()
+
+    def recording_errors(self) -> list[str]:
+        errors: list[str] = []
+        with self._jobs_lock:
+            jobs = list(self.jobs.values())
+        for job in jobs:
+            if job.recording or not job.last_error:
+                continue
+            if job.mode in ("continuous", "both") and not job._want_recording:
+                continue
+            text = f"{job.target.name}: {job.last_error}"
+            if text not in errors:
+                errors.append(text)
+        return errors
 
     def request_shutdown(self) -> list[subprocess.Popen]:
         self._stop.set()
@@ -448,6 +504,8 @@ class RecorderService:
                     job._want_recording = True
                 else:
                     job._want_recording = False
+        self.start()
+        self._wake.set()
 
     def on_frame(self, camera_id: str, frame) -> list[str]:
         fired: list[str] = []
@@ -481,25 +539,29 @@ class RecorderService:
                 ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 0)
         except Exception:
             pass
-        last_cleanup = 0.0
+        last_cleanup = time.time()
         while not self._stop.is_set():
-            with self._jobs_lock:
-                jobs = list(self.jobs.values())
-            self._reap_stopping()
-            for job in jobs:
-                try:
-                    job.poll()
-                    job.tag_new_files()
-                except Exception:
-                    log.exception("Ошибка обслуживания записи")
-            now = time.time()
-            if now - last_cleanup > 15:
-                last_cleanup = now
-                try:
-                    self.enforce_storage()
-                except Exception:
-                    log.exception("Ошибка очистки архива")
-            self._stop.wait(1.0)
+            try:
+                with self._jobs_lock:
+                    jobs = list(self.jobs.values())
+                self._reap_stopping()
+                for job in jobs:
+                    try:
+                        job.poll()
+                        job.tag_new_files()
+                    except Exception:
+                        log.exception("Ошибка обслуживания записи")
+                now = time.time()
+                if now - last_cleanup > 15:
+                    last_cleanup = now
+                    try:
+                        self.enforce_storage()
+                    except Exception:
+                        log.exception("Ошибка очистки архива")
+            except Exception:
+                log.exception("Сбой потока записи")
+            self._wake.wait(1.0)
+            self._wake.clear()
 
     def enforce_storage(self) -> None:
         root = Path(self.settings.storage_path or ".")

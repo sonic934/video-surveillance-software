@@ -45,6 +45,15 @@ def archive_usage_gb(root: Path) -> float:
     return archive_usage_bytes(root) / (1024 ** 3)
 
 
+def format_archive_usage(used_bytes: int, quota_gb: float) -> str:
+    """Подпись объёма архива. Пока записей меньше гигабайта, показываем мегабайты."""
+    quota = float(quota_gb or 50)
+    if used_bytes < 1024 ** 3:
+        used_mb = used_bytes / (1024 ** 2)
+        return f"Архив: {used_mb:.1f} МБ из {quota:.0f} ГБ"
+    return f"Архив: {used_bytes / (1024 ** 3):.1f} из {quota:.0f} ГБ"
+
+
 def free_gb(path: Path) -> float:
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
@@ -163,9 +172,13 @@ def _unlink(path: Path) -> bool:
 def _remove_empty_dirs(root: Path) -> None:
     if not root.exists():
         return
+    now = time.time()
     for path in sorted(root.rglob("*"), reverse=True):
         if path.is_dir():
             try:
+                # Только что созданная папка дня ещё пустая: ffmpeg открывает сегмент чуть позже.
+                if now - path.stat().st_mtime < ACTIVE_FILE_SECONDS:
+                    continue
                 next(path.iterdir())
             except StopIteration:
                 try:

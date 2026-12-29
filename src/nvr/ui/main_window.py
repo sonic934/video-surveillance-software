@@ -41,7 +41,7 @@ from nvr.streams.crop import crop_frame
 from nvr.streams.manager import StreamManager, channel_quality, needed_qualities
 from nvr.streams.presenter import LivePresenter, TileTarget
 from nvr.paths import default_snapshot_dir
-from nvr.recorder.storage import archive_usage_gb
+from nvr.recorder.storage import archive_usage_bytes, format_archive_usage
 from nvr.shutdown import arm_exit_watchdog
 from nvr.single_instance import release_single_instance
 from nvr.sysinfo import apply_process_priority, cpu_percent, process_ram_mb
@@ -180,6 +180,7 @@ class MainWindow(QMainWindow):
         self._probe_then_add = False
         self._runtime_started = False
         self._usage_checked_at = 0.0
+        self._last_recording_error = ""
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -875,10 +876,27 @@ class MainWindow(QMainWindow):
             if stream and stream.status == "live":
                 online += 1
         self.chip_online.setText(f"● {online} онлайн")
+        if self._runtime_started:
+            self.recorder.start()
         recording = any(self.recorder.is_recording(camera.id) for camera in self.settings.cameras)
         self.chip_rec.setVisible(recording)
         self._refresh_archive_usage()
         self._sync_record_button()
+        self._show_recording_errors()
+
+    def _show_recording_errors(self) -> None:
+        if not self._recording_requested():
+            self._last_recording_error = ""
+            return
+        errors = self.recorder.recording_errors()
+        if not errors:
+            self._last_recording_error = ""
+            return
+        text = "Запись не идёт: " + errors[0]
+        if text != self._last_recording_error:
+            log.warning("%s", text)
+            self._last_recording_error = text
+        self.statusBar().showMessage(text, 4000)
 
     def _refresh_archive_usage(self, force: bool = False) -> None:
         now = datetime.now().timestamp()
@@ -887,8 +905,9 @@ class MainWindow(QMainWindow):
         self._usage_checked_at = now
         path = self.settings.recording.storage_path
         quota = float(self.settings.recording.max_archive_gb or 50)
-        used = archive_usage_gb(Path(path)) if path else 0.0
-        text = f"Архив: {used:.1f} из {quota:.0f} ГБ"
+        used_bytes = archive_usage_bytes(Path(path)) if path else 0
+        used = used_bytes / (1024 ** 3)
+        text = format_archive_usage(used_bytes, quota)
         self.lbl_disk.setText(text)
         percent = 0 if quota <= 0 else min(100, int(used / quota * 100))
         self.archive_bar.setValue(percent)
