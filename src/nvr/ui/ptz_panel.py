@@ -27,7 +27,7 @@ class PtzPanel(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("PtzPanel")
-        self.setFixedWidth(168)
+        self.setFixedWidth(188)
         self._presets: list[PtzPreset] = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
@@ -66,6 +66,8 @@ class PtzPanel(QWidget):
         row = QHBoxLayout()
         self.btn_goto = QPushButton("Перейти")
         self.btn_set = QPushButton("Задать")
+        self.btn_goto.setMinimumWidth(78)
+        self.btn_set.setMinimumWidth(72)
         row.addWidget(self.btn_goto)
         row.addWidget(self.btn_set)
         layout.addLayout(row)

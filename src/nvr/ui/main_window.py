@@ -247,6 +247,9 @@ class MainWindow(QMainWindow):
         self.lbl_cpu = QLabel("ЦП: —")
         self.lbl_ram = QLabel("ОЗУ: —")
         self.lbl_disk = QLabel("Архив: —")
+        self.lbl_cpu.setMinimumWidth(78)
+        self.lbl_ram.setMinimumWidth(92)
+        self.lbl_disk.setMinimumWidth(150)
         for lbl in (self.lbl_cpu, self.lbl_ram, self.lbl_disk):
             lbl.setObjectName("StatLabel")
             layout.addWidget(lbl)
@@ -343,6 +346,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         if index == 1:
             self.playback.set_context(self.settings.cameras, self.settings.recording.storage_path)
+            online = {camera.id for camera in self.settings.cameras if (stream := self.streams.get(camera.id)) and stream.status == "live"}
+            self.playback.set_online(online)
         if index == 2:
             self.devices.set_cameras(self.settings.cameras)
         if index == 3:
