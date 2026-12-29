@@ -401,16 +401,19 @@ class TimelineWidget(QWidget):
         x = int(event.position().x())
         if abs(x - self._drag_x) > 6 and not (event.buttons() & Qt.MouseButton.LeftButton):
             return
-        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier or abs(x - self._drag_x) > 18:
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             hours = (self._drag_x - x) / max(1, self.width() - 144) * self.view_hours
             self.view_start += hours
             self._clamp_view()
             self._drag_x = x
             self.update()
             return
+        self._drag_x = x
         self._seek_at(x)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._drag_x is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._seek_at(int(event.position().x()))
         self._drag_x = None
 
     def _seek_at(self, x: int) -> None:
@@ -446,6 +449,7 @@ class PlaybackWidget(QWidget):
         self.sync = True
         self.enlarged = False
         self.playhead = datetime.now()
+        self._hold_playhead = False
         self.cells: list[dict] = []
         self.players: list[ArchivePlayer] = []
         self._recording_keys: set[str] = set()
@@ -714,17 +718,22 @@ class PlaybackWidget(QWidget):
 
     def seek(self, moment: datetime) -> None:
         self.playhead = moment
+        self._hold_playhead = True
         self.timeline_clock.setText(moment.strftime("%H:%M:%S"))
         targets = self.cells if self.sync else self.cells[self.selected_index : self.selected_index + 1]
         for cell in targets:
             player: ArchivePlayer = cell["player"]
             if player.seek(moment):
                 frame = player.read()
+                if frame is None:
+                    frame = player.read()
                 tile = cell.get("tile")
                 if tile is not None and frame is not None:
                     tile.set_frame(frame)
-                    tile.timestamp = player.position.strftime("%d.%m.%Y %H:%M:%S")
+                    stamp = player.position if player.position >= moment - timedelta(seconds=2) else moment
+                    tile.timestamp = stamp.strftime("%d.%m.%Y %H:%M:%S")
         self.timeline.set_playhead(self.playhead)
+        self.timeline_clock.setText(self.playhead.strftime("%H:%M:%S"))
 
     def toggle_play(self) -> None:
         self.playing = not self.playing
@@ -799,7 +808,11 @@ class PlaybackWidget(QWidget):
                 tile.set_frame(frame)
                 tile.timestamp = cell["player"].position.strftime("%d.%m.%Y %H:%M:%S")
             if self.sync or cell is targets[0]:
-                self.playhead = cell["player"].position
+                reported = cell["player"].position
+                # Пока плеер не догнал выбранное время, ползунок остаётся на месте.
+                if not self._hold_playhead or reported + timedelta(seconds=2) >= self.playhead:
+                    self.playhead = reported
+                    self._hold_playhead = False
         self.timeline.set_playhead(self.playhead)
         self.timeline_clock.setText(self.playhead.strftime("%H:%M:%S"))
 

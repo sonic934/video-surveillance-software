@@ -200,9 +200,17 @@ def build_record_command(
         "1",
         "-strftime",
         "1",
+        "-flush_packets",
+        "1",
     ]
     if container == "mp4":
-        command += ["-segment_format", "mp4", "-segment_format_options", "movflags=+faststart"]
+        # Фрагментированный MP4 читается, пока сегмент ещё пишется.
+        command += [
+            "-segment_format",
+            "mp4",
+            "-segment_format_options",
+            "movflags=+frag_keyframe+empty_moov+default_base_moof",
+        ]
     else:
         command += ["-segment_format", "matroska"]
     command.append(output_pattern)
@@ -247,9 +255,16 @@ def build_channel_record_command(
         "1",
         "-strftime",
         "1",
+        "-flush_packets",
+        "1",
     ]
     if container == "mp4":
-        command += ["-segment_format", "mp4", "-segment_format_options", "movflags=+faststart"]
+        command += [
+            "-segment_format",
+            "mp4",
+            "-segment_format_options",
+            "movflags=+frag_keyframe+empty_moov+default_base_moof",
+        ]
     else:
         command += ["-segment_format", "matroska"]
     command.append(output_pattern)

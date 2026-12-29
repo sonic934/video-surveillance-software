@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from nvr.archive.kinds import read_kind
@@ -74,13 +74,20 @@ def list_recordings(
         cam_name = cam_folder[: -(len(cam_id) + 1)] if cam_folder.endswith("_" + cam_id) else cam_folder
         if camera_id and cam_id != camera_id and camera_id not in path.as_posix():
             continue
+        try:
+            size_bytes = path.stat().st_size
+        except OSError:
+            # Файл ещё пишется или временно недоступен: остальные записи всё равно показываем.
+            continue
+        if size_bytes <= 0:
+            continue
         started = parse_started_at(path)
         item = RecordingItem(
             path=path,
             camera_id=cam_id,
             camera_name=cam_name or cam_id,
             started_at=started,
-            size_bytes=path.stat().st_size,
+            size_bytes=size_bytes,
             channel_index=parse_channel_index(path),
             kind=read_kind(path),
         )
@@ -92,6 +99,24 @@ def list_recordings(
     return items
 
 
+def probe_media_seconds(path: Path) -> float | None:
+    """Длительность уже записанного файла. None, если файл ещё нельзя разобрать."""
+    try:
+        import av
+
+        with av.open(str(path), mode="r") as container:
+            stream = next((item for item in container.streams if item.type == "video"), None)
+            if stream is not None and stream.duration and stream.time_base:
+                seconds = float(stream.duration * stream.time_base)
+                if seconds > 0:
+                    return seconds
+            if container.duration and container.duration > 0:
+                return float(container.duration) / 1_000_000.0
+    except Exception:
+        return None
+    return None
+
+
 def _fill_end_times(items: list[RecordingItem]) -> None:
     grouped: dict[str, list[RecordingItem]] = {}
     for item in items:
@@ -101,13 +126,24 @@ def _fill_end_times(items: list[RecordingItem]) -> None:
         for index, item in enumerate(group):
             if index + 1 < len(group):
                 item.ended_at = group[index + 1].started_at
-                continue
-            try:
-                item.ended_at = datetime.fromtimestamp(item.path.stat().st_mtime)
-            except OSError:
-                item.ended_at = item.started_at
-            if item.ended_at < item.started_at:
-                item.ended_at = item.started_at
+            else:
+                try:
+                    item.ended_at = datetime.fromtimestamp(item.path.stat().st_mtime)
+                except OSError:
+                    item.ended_at = datetime.now()
+                if item.ended_at <= item.started_at:
+                    item.ended_at = datetime.now()
+            probed = probe_media_seconds(item.path)
+            if probed and probed > 0:
+                media_end = item.started_at + timedelta(seconds=probed)
+                if index + 1 < len(group):
+                    # Закрытый файл не растягиваем до следующего сегмента: иначе seek попадает за конец записи.
+                    if media_end > item.started_at:
+                        item.ended_at = min(item.ended_at or media_end, media_end)
+                elif item.ended_at is None or media_end > item.ended_at:
+                    item.ended_at = media_end
+            if item.ended_at is None or item.ended_at <= item.started_at:
+                item.ended_at = item.started_at + timedelta(seconds=1)
 
 
 def list_dates(storage: Path, camera_id: str | None = None) -> list[str]:

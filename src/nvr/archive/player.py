@@ -18,6 +18,10 @@ class ArchivePlayer:
         self.segments: list[TimelineSegment] = []
         self.crop: CropRect | None = None
         self.capture: cv2.VideoCapture | None = None
+        self.container = None
+        self.stream = None
+        self._decoder = None
+        self._seek_until: float | None = None
         self.segment: TimelineSegment | None = None
         self.position = datetime.now()
         self.fps = 15.0
@@ -32,6 +36,15 @@ class ArchivePlayer:
         if self.capture is not None:
             self.capture.release()
         self.capture = None
+        if self.container is not None:
+            try:
+                self.container.close()
+            except Exception:
+                pass
+        self.container = None
+        self.stream = None
+        self._decoder = None
+        self._seek_until = None
         self.segment = None
 
     def seek(self, moment: datetime) -> bool:
@@ -40,9 +53,22 @@ class ArchivePlayer:
             self.close()
             return False
         segment, when = target
-        return self._open_at(segment, when)
+        if self._open_at(segment, when):
+            return True
+        # Открытый или ещё нечитаемый сегмент не должен прятать уже закрытые записи.
+        for item in self.segments:
+            if item.path == segment.path or item.ended_at <= moment:
+                continue
+            if self._open_at(item, max(moment, item.started_at)):
+                return True
+        for item in reversed(self.segments):
+            if item.path != segment.path and self._open_at(item, item.started_at):
+                return True
+        return False
 
     def read(self) -> np.ndarray | None:
+        if self.container is not None:
+            return self._read_av()
         if self.capture is None or self.segment is None:
             return self.last_frame
         ok, frame = self.capture.read()
@@ -52,9 +78,7 @@ class ArchivePlayer:
                 return self.last_frame
             if not self._open_at(nxt, nxt.started_at):
                 return self.last_frame
-            ok, frame = self.capture.read() if self.capture is not None else (False, None)
-            if not ok or frame is None:
-                return self.last_frame
+            return self.read()
         self.position = self._position_from_capture()
         self.last_frame = self._prepare(frame)
         return self.last_frame
@@ -75,6 +99,8 @@ class ArchivePlayer:
 
     def _open_at(self, segment: TimelineSegment, moment: datetime) -> bool:
         self.close()
+        if self._open_av(segment, moment):
+            return True
         capture = open_capture(str(segment.path))
         if not capture.isOpened():
             capture.release()
@@ -82,18 +108,103 @@ class ArchivePlayer:
         self.capture = capture
         self.segment = segment
         self.fps = float(capture.get(cv2.CAP_PROP_FPS) or 15) or 15.0
-        offset_ms = max(0.0, (moment - segment.started_at).total_seconds() * 1000.0)
-        if offset_ms > 0:
-            capture.set(cv2.CAP_PROP_POS_MSEC, offset_ms)
-        self.position = moment
+        duration = self._capture_duration(capture)
+        offset = max(0.0, (moment - segment.started_at).total_seconds())
+        if duration is not None and offset >= max(0.0, duration - 0.05):
+            capture.release()
+            self.capture = None
+            self.segment = None
+            return False
+        if duration is not None:
+            offset = min(offset, max(0.0, duration - 0.05))
+        # Смещение ставим только после того, как файл открыт и длительность уже известна.
+        if offset > 0:
+            capture.set(cv2.CAP_PROP_POS_MSEC, offset * 1000.0)
+        self.position = segment.started_at + timedelta(seconds=offset)
         return True
+
+    def _open_av(self, segment: TimelineSegment, moment: datetime) -> bool:
+        try:
+            import av
+
+            container = av.open(str(segment.path), mode="r")
+            stream = next((item for item in container.streams if item.type == "video"), None)
+            if stream is None:
+                container.close()
+                return False
+        except Exception:
+            return False
+        rate = stream.average_rate or stream.base_rate
+        fps = float(rate) if rate else 15.0
+        if fps <= 1:
+            fps = 15.0
+        duration = None
+        if stream.duration and stream.time_base:
+            duration = float(stream.duration * stream.time_base)
+        elif container.duration:
+            duration = float(container.duration) / 1_000_000.0
+        offset = max(0.0, (moment - segment.started_at).total_seconds())
+        if duration is not None and duration > 0 and offset >= max(0.0, duration - 0.05):
+            container.close()
+            return False
+        if duration is not None and duration > 0:
+            offset = min(offset, max(0.0, duration - 0.05))
+        self.container = container
+        self.stream = stream
+        self.segment = segment
+        self.fps = fps
+        self._seek_until = offset if offset > 0.04 else None
+        # Seek только после загрузки контейнера и известной длительности.
+        if offset > 0.04 and stream.time_base:
+            try:
+                timestamp = int(offset / float(stream.time_base))
+                container.seek(timestamp, stream=stream, backward=True, any_frame=False)
+            except Exception:
+                self._seek_until = offset
+        self._decoder = container.decode(stream)
+        self.position = segment.started_at + timedelta(seconds=offset)
+        return True
+
+    def _capture_duration(self, capture: cv2.VideoCapture) -> float | None:
+        frames = float(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+        if frames > 1 and fps > 1:
+            return frames / fps
+        return None
+
+    def _read_av(self) -> np.ndarray | None:
+        if self._decoder is None or self.segment is None:
+            return self.last_frame
+        try:
+            for frame in self._decoder:
+                seconds = _frame_seconds(frame, self.stream)
+                if self._seek_until is not None and seconds is not None and seconds + 0.04 < self._seek_until:
+                    continue
+                self._seek_until = None
+                image = frame.to_ndarray(format="bgr24")
+                if seconds is not None:
+                    self.position = self.segment.started_at + timedelta(seconds=max(0.0, seconds))
+                else:
+                    self.position = self.position + timedelta(seconds=1.0 / (self.fps or 15.0))
+                self.last_frame = self._prepare(image)
+                return self.last_frame
+        except Exception:
+            return self.last_frame
+        nxt = self._next_after(self.segment)
+        if nxt is None or not self._open_at(nxt, nxt.started_at):
+            return self.last_frame
+        return self._read_av()
 
     def _position_from_capture(self) -> datetime:
         if self.capture is None or self.segment is None:
             return self.position
         msec = float(self.capture.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
         if msec > 0:
-            return self.segment.started_at + timedelta(milliseconds=msec)
+            reported = self.segment.started_at + timedelta(milliseconds=msec)
+            # Неудачный seek часто возвращает 0 и откатывает позицию к началу файла.
+            if reported + timedelta(seconds=1) < self.position:
+                return self.position
+            return reported
         return self.position + timedelta(seconds=1.0 / (self.fps or 15.0))
 
     def _prepare(self, frame: np.ndarray) -> np.ndarray:
@@ -114,3 +225,11 @@ class ArchivePlayer:
             if item.path == segment.path and index > 0:
                 return self.segments[index - 1]
         return None
+
+
+def _frame_seconds(frame, stream) -> float | None:
+    if frame.time is not None:
+        return float(frame.time)
+    if frame.pts is not None and stream is not None and stream.time_base:
+        return float(frame.pts * stream.time_base)
+    return None
