@@ -193,6 +193,62 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QListWidget, QTa
     border-radius: 4px;
 }
 QComboBox#PresetCombo { min-height: 28px; }
+QSpinBox, QDoubleSpinBox, QComboBox, QDateEdit, QTimeEdit, QDateTimeEdit {
+    padding-right: 22px;
+}
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    background: #151c27;
+    border-left: 1px solid #3d5a73;
+    border-top-right-radius: 4px;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    background: #151c27;
+    border-left: 1px solid #3d5a73;
+    border-bottom-right-radius: 4px;
+}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover,
+QComboBox::drop-down:hover, QDateEdit::drop-down:hover,
+QTimeEdit::drop-down:hover, QDateTimeEdit::drop-down:hover {
+    background: #12343c;
+    border-left: 1px solid #22d3ee;
+}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url("__ARROW_UP__");
+    width: 10px;
+    height: 10px;
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url("__ARROW_DOWN__");
+    width: 10px;
+    height: 10px;
+}
+QComboBox::drop-down, QDateEdit::drop-down, QTimeEdit::drop-down, QDateTimeEdit::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 22px;
+    background: #151c27;
+    border-left: 1px solid #3d5a73;
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+}
+QComboBox::down-arrow, QDateEdit::down-arrow, QTimeEdit::down-arrow, QDateTimeEdit::down-arrow {
+    image: url("__ARROW_DOWN__");
+    width: 12px;
+    height: 12px;
+}
+QComboBox QAbstractItemView {
+    background: #10141b;
+    color: #e7eef7;
+    selection-background-color: #163044;
+    border: 1px solid #22d3ee;
+}
 QHeaderView::section {
     background: #151c27;
     color: #e8eef6;
@@ -244,7 +300,25 @@ QLabel#StatLabel { color: #c5d2e2; padding: 0 8px; }
 QSplitter::handle { background: #1c2836; }
 QCalendarWidget { background: #10141b; }
 QCalendarWidget QWidget { background: #10141b; color: #e7eef7; }
-QCalendarWidget QToolButton { color: #e7eef7; background: #151c27; border: none; }
+QCalendarWidget QToolButton {
+    color: #e7eef7;
+    background: #151c27;
+    border: 1px solid #3d5a73;
+    border-radius: 4px;
+    padding: 2px;
+}
+QCalendarWidget QToolButton:hover {
+    background: #12343c;
+    border-color: #22d3ee;
+}
+QCalendarWidget QToolButton#qt_calendar_prevmonth {
+    qproperty-icon: url("__ARROW_LEFT__");
+    qproperty-iconSize: 14px 14px;
+}
+QCalendarWidget QToolButton#qt_calendar_nextmonth {
+    qproperty-icon: url("__ARROW_RIGHT__");
+    qproperty-iconSize: 14px 14px;
+}
 QCalendarWidget QAbstractItemView {
     background: #10141b;
     color: #e7eef7;
