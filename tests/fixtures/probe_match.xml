@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope"
+            xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+            xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">
+  <e:Body>
+    <d:ProbeMatches>
+      <d:ProbeMatch>
+        <w:EndpointReference>
+          <w:Address>urn:uuid:12345678-1234-1234-1234-123456789abc</w:Address>
+        </w:EndpointReference>
+        <d:Types>dn:NetworkVideoTransmitter</d:Types>
+        <d:Scopes>onvif://www.onvif.org/name/DvorCam onvif://www.onvif.org/hardware/IPC-Dual onvif://www.onvif.org/location/Yard</d:Scopes>
+        <d:XAddrs>http://192.168.1.64:80/onvif/device_service</d:XAddrs>
+      </d:ProbeMatch>
+    </d:ProbeMatches>
+  </e:Body>
+</e:Envelope>

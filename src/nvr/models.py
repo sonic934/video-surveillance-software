@@ -1,0 +1,271 @@
+"""Модели данных камер, профилей и настроек."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any
+from uuid import uuid4
+
+SPLIT_NONE = "none"
+SPLIT_TOP_BOTTOM = "top_bottom"
+SPLIT_LEFT_RIGHT = "left_right"
+SPLIT_CUSTOM = "custom"
+SPLIT_MODES = (SPLIT_NONE, SPLIT_TOP_BOTTOM, SPLIT_LEFT_RIGHT, SPLIT_CUSTOM)
+
+
+def new_id() -> str:
+    return uuid4().hex[:12]
+
+
+@dataclass
+class DeviceInfo:
+    manufacturer: str = ""
+    model: str = ""
+    firmware: str = ""
+    serial: str = ""
+    hardware: str = ""
+
+    def display_name(self) -> str:
+        parts = [p for p in (self.manufacturer, self.model) if p]
+        return " ".join(parts) if parts else "ONVIF-камера"
+
+
+@dataclass
+class MediaProfile:
+    token: str
+    name: str = ""
+    width: int = 0
+    height: int = 0
+    encoding: str = ""
+    stream_uri: str = ""
+    snapshot_uri: str = ""
+
+    @property
+    def pixels(self) -> int:
+        return max(self.width, 0) * max(self.height, 0)
+
+
+@dataclass
+class PtzPreset:
+    token: str
+    name: str = ""
+
+
+@dataclass
+class CropRect:
+    """Нормированный прямоугольник кадра: координаты 0..1."""
+
+    x: float = 0.0
+    y: float = 0.0
+    w: float = 1.0
+    h: float = 1.0
+    name: str = ""
+
+    def clamp(self) -> "CropRect":
+        x = min(max(float(self.x), 0.0), 0.99)
+        y = min(max(float(self.y), 0.0), 0.99)
+        w = min(max(float(self.w), 0.01), 1.0 - x)
+        h = min(max(float(self.h), 0.01), 1.0 - y)
+        return CropRect(x=x, y=y, w=w, h=h, name=self.name)
+
+    def to_pixels(self, width: int, height: int) -> tuple[int, int, int, int]:
+        rect = self.clamp()
+        x = int(round(rect.x * width))
+        y = int(round(rect.y * height))
+        w = max(1, int(round(rect.w * width)))
+        h = max(1, int(round(rect.h * height)))
+        if x + w > width:
+            w = max(1, width - x)
+        if y + h > height:
+            h = max(1, height - y)
+        return x, y, w, h
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "CropRect":
+        data = data or {}
+        return cls(
+            x=float(data.get("x", 0.0)),
+            y=float(data.get("y", 0.0)),
+            w=float(data.get("w", 1.0)),
+            h=float(data.get("h", 1.0)),
+            name=str(data.get("name") or ""),
+        ).clamp()
+
+
+@dataclass
+class VirtualChannel:
+    camera_id: str
+    index: int
+    name: str
+    crop: CropRect
+
+    @property
+    def key(self) -> str:
+        return f"{self.camera_id}:{self.index}"
+
+
+@dataclass
+class Camera:
+    id: str = field(default_factory=new_id)
+    name: str = "Камера"
+    host: str = ""
+    port: int = 80
+    username: str = ""
+    password: str = ""
+    onvif_path: str = "/onvif/device_service"
+    manufacturer: str = ""
+    model: str = ""
+    firmware: str = ""
+    serial: str = ""
+    main_profile: str = ""
+    sub_profile: str = ""
+    main_rtsp: str = ""
+    sub_rtsp: str = ""
+    snapshot_uri: str = ""
+    ptz_supported: bool = False
+    enabled: bool = True
+    recording_mode: str = "inherit"  # inherit | off | continuous | motion | both
+    split_mode: str = SPLIT_NONE
+    custom_crops: list[CropRect] = field(default_factory=list)
+    channel_names: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["custom_crops"] = [c.to_dict() if isinstance(c, CropRect) else c for c in self.custom_crops]
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Camera":
+        known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
+        filtered = {k: v for k, v in data.items() if k in known}
+        crops_raw = filtered.pop("custom_crops", []) or []
+        crops = [CropRect.from_dict(item) if isinstance(item, dict) else item for item in crops_raw]
+        names = list(filtered.pop("channel_names", []) or [])
+        camera = cls(**filtered)
+        camera.custom_crops = crops
+        camera.channel_names = [str(n) for n in names]
+        if camera.split_mode not in SPLIT_MODES:
+            camera.split_mode = SPLIT_NONE
+        return camera
+
+    def channels(self) -> list[VirtualChannel]:
+        return build_virtual_channels(self)
+
+
+def build_virtual_channels(camera: Camera) -> list[VirtualChannel]:
+    names = list(camera.channel_names or [])
+
+    def channel_name(index: int, default: str) -> str:
+        if index < len(names) and names[index].strip():
+            return names[index].strip()
+        return default
+
+    mode = camera.split_mode if camera.split_mode in SPLIT_MODES else SPLIT_NONE
+    if mode == SPLIT_TOP_BOTTOM:
+        crops = [
+            CropRect(0.0, 0.0, 1.0, 0.5, channel_name(0, f"{camera.name} / верх")),
+            CropRect(0.0, 0.5, 1.0, 0.5, channel_name(1, f"{camera.name} / низ")),
+        ]
+    elif mode == SPLIT_LEFT_RIGHT:
+        crops = [
+            CropRect(0.0, 0.0, 0.5, 1.0, channel_name(0, f"{camera.name} / лево")),
+            CropRect(0.5, 0.0, 0.5, 1.0, channel_name(1, f"{camera.name} / право")),
+        ]
+    elif mode == SPLIT_CUSTOM and camera.custom_crops:
+        crops = []
+        for i, crop in enumerate(camera.custom_crops):
+            rect = crop.clamp() if isinstance(crop, CropRect) else CropRect.from_dict(crop)
+            if not rect.name:
+                rect.name = channel_name(i, f"{camera.name} / канал {i + 1}")
+            crops.append(rect)
+    else:
+        crops = [CropRect(0.0, 0.0, 1.0, 1.0, camera.name)]
+
+    channels: list[VirtualChannel] = []
+    for index, crop in enumerate(crops):
+        channels.append(
+            VirtualChannel(
+                camera_id=camera.id,
+                index=index,
+                name=crop.name or camera.name,
+                crop=crop,
+            )
+        )
+    return channels
+
+
+@dataclass
+class RecordingSettings:
+    mode: str = "continuous"  # off | continuous | motion | both
+    segment_minutes: int = 10
+    storage_path: str = ""
+    retention_days: int = 14
+    min_free_gb: float = 5.0
+    motion_threshold: float = 12.0
+    motion_min_area: float = 0.012
+    motion_post_seconds: int = 20
+    container: str = "mkv"  # mkv | mp4
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "RecordingSettings":
+        known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
+        filtered = {k: v for k, v in data.items() if k in known}
+        return cls(**filtered)
+
+
+@dataclass
+class AppSettings:
+    cameras: list[Camera] = field(default_factory=list)
+    layout: int = 4
+    selected_camera_id: str = ""
+    selected_channel_key: str = ""
+    recording: RecordingSettings = field(default_factory=RecordingSettings)
+    snapshot_path: str = ""
+    auto_connect: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "cameras": [c.to_dict() for c in self.cameras],
+            "layout": self.layout,
+            "selected_camera_id": self.selected_camera_id,
+            "selected_channel_key": self.selected_channel_key,
+            "recording": self.recording.to_dict(),
+            "snapshot_path": self.snapshot_path,
+            "auto_connect": self.auto_connect,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AppSettings":
+        cameras = [Camera.from_dict(item) for item in data.get("cameras") or []]
+        recording = RecordingSettings.from_dict(data.get("recording") or {})
+        layout = int(data.get("layout") or 4)
+        if layout not in (1, 4, 9, 16):
+            layout = 4
+        return cls(
+            cameras=cameras,
+            layout=layout,
+            selected_camera_id=str(data.get("selected_camera_id") or ""),
+            selected_channel_key=str(data.get("selected_channel_key") or ""),
+            recording=recording,
+            snapshot_path=str(data.get("snapshot_path") or ""),
+            auto_connect=bool(data.get("auto_connect", True)),
+        )
+
+
+@dataclass
+class DiscoveredDevice:
+    endpoint: str
+    xaddrs: list[str] = field(default_factory=list)
+    scopes: list[str] = field(default_factory=list)
+    types: str = ""
+    host: str = ""
+    port: int = 80
+    name: str = ""
+    hardware: str = ""
+    location: str = ""

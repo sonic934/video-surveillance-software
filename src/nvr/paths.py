@@ -1,0 +1,38 @@
+"""Пути к данным приложения."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+def app_data_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        path = Path(base) / "OnvifNvr"
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+        path = Path(base) / "onvif-nvr"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def default_storage_dir() -> Path:
+    if sys.platform == "win32":
+        videos = Path.home() / "Videos" / "OnvifNvr"
+    else:
+        videos = Path.home() / "Videos" / "onvif-nvr"
+    videos.mkdir(parents=True, exist_ok=True)
+    return videos
+
+
+def default_snapshot_dir() -> Path:
+    path = default_storage_dir() / "snapshots"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def log_file() -> Path:
+    path = app_data_dir() / "nvr.log"
+    return path
