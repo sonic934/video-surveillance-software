@@ -313,6 +313,7 @@ def test_archive_playback_seek_sync_speed_export(qapp, tmp_path, monkeypatch):
     playback.sync = True
     playback.speed_box.setCurrentIndex(playback.speed_box.findData(2.0))
     assert playback.speed == 2.0
+    assert playback.speed_box.findData(16.0) >= 0
     playback.toggle_play()
     _pump(qapp, 0.6)
     playback.toggle_play()

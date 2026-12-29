@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QSlider,
@@ -37,6 +39,7 @@ from nvr.archive.timeline import (
     load_day_segments,
     segments_for_channel,
 )
+from nvr.events import EVENT_LABELS, event_moment, filter_events, load_events
 from nvr.mediaio import write_image
 from nvr.models import Camera, VirtualChannel
 from nvr.paths import default_snapshot_dir
@@ -274,12 +277,22 @@ class RecordingCalendar(QWidget):
         self.update()
 
 
+EVENT_MARK_COLORS = {
+    "motion": QColor("#f59e0b"),
+    "person": QColor("#22c55e"),
+    "vehicle": QColor("#38bdf8"),
+}
+
+
 class TimelineWidget(QWidget):
     seekRequested = Signal(object)
+    scrubRequested = Signal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.rows: list[tuple[str, list[TimelineSegment], str]] = []
+        self.row_keys: list[str] = []
+        self.events: list = []
         self.day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         self.playhead = self.day
         self.view_start = 0.0
@@ -288,9 +301,14 @@ class TimelineWidget(QWidget):
         self.setMinimumHeight(150)
         self.setMouseTracking(True)
 
-    def set_rows(self, day: datetime, rows: list[tuple[str, list[TimelineSegment], str]]) -> None:
+    def set_rows(self, day: datetime, rows: list[tuple[str, list[TimelineSegment], str]], keys: list[str] | None = None) -> None:
         self.day = day.replace(hour=0, minute=0, second=0, microsecond=0)
         self.rows = rows
+        self.row_keys = list(keys or [])
+        self.update()
+
+    def set_events(self, events: list) -> None:
+        self.events = list(events)
         self.update()
 
     def set_playhead(self, moment: datetime) -> None:
@@ -372,6 +390,20 @@ class TimelineWidget(QWidget):
                 painter.drawRoundedRect(x1 - 2, y + 4, max(10, x2 - x1 + 4), 20, 9, 9)
                 painter.setBrush(color)
                 painter.drawRoundedRect(x1, y + 6, max(6, x2 - x1), 16, 8, 8)
+            row_key = self.row_keys[index] if index < len(self.row_keys) else ""
+            for item in self.events:
+                if row_key and getattr(item, "channel_key", "") != row_key:
+                    continue
+                moment = event_moment(item)
+                if moment is None or moment.date() != self.day.date():
+                    continue
+                mark_h = self._hours(moment)
+                if mark_h < self.view_start or mark_h > self.view_start + self.view_hours:
+                    continue
+                mx = left + int(width * (mark_h - self.view_start) / self.view_hours)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(EVENT_MARK_COLORS.get(getattr(item, "kind", ""), QColor("#f8fafc")))
+                painter.drawEllipse(mx - 3, y + 2, 6, 6)
         play_h = self._hours(self.playhead)
         if self.view_start <= play_h <= self.view_start + self.view_hours:
             x = left + int(width * (play_h - self.view_start) / self.view_hours)
@@ -413,6 +445,7 @@ class TimelineWidget(QWidget):
             return
         self._drag_x = x
         self._preview_at(x)
+        self.scrubRequested.emit(self.playhead)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._drag_x is not None and event.button() == Qt.MouseButton.LeftButton:
@@ -484,7 +517,7 @@ class PlaybackWidget(QWidget):
         transport.setContentsMargins(6, 6, 6, 6)
         transport.setSpacing(4)
         self.speed_box = QComboBox()
-        for label, value in (("0.5x", 0.5), ("1x", 1.0), ("2x", 2.0), ("4x", 4.0), ("8x", 8.0)):
+        for label, value in (("0.5x", 0.5), ("1x", 1.0), ("2x", 2.0), ("4x", 4.0), ("8x", 8.0), ("16x", 16.0)):
             self.speed_box.addItem(label, value)
         self.speed_box.setCurrentIndex(1)
         self.speed_box.setFixedWidth(68)
@@ -533,6 +566,11 @@ class PlaybackWidget(QWidget):
         timeline_layout.setSpacing(4)
         self.timeline = TimelineWidget()
         self.timeline.seekRequested.connect(self.seek)
+        self.timeline.scrubRequested.connect(self._scrub)
+        self._scrub_timer = QTimer(self)
+        self._scrub_timer.setSingleShot(True)
+        self._scrub_timer.timeout.connect(self._flush_scrub)
+        self._scrub_moment: datetime | None = None
         timeline_layout.addWidget(self.timeline)
         zoom_row = QHBoxLayout()
         zoom_row.setSpacing(10)
@@ -624,6 +662,27 @@ class PlaybackWidget(QWidget):
         filter_layout.addWidget(self.btn_search)
         side_layout.addWidget(filter_panel)
 
+        event_panel = QWidget()
+        event_panel.setObjectName("ArchivePanel")
+        event_layout = QVBoxLayout(event_panel)
+        event_layout.setContentsMargins(8, 8, 8, 8)
+        event_layout.setSpacing(6)
+        event_title = QLabel("События")
+        event_title.setObjectName("PanelTitle")
+        event_layout.addWidget(event_title)
+        self.event_kind = QComboBox()
+        self.event_kind.addItem("Все события", "")
+        self.event_kind.addItem("Движение", "motion")
+        self.event_kind.addItem("Человек", "person")
+        self.event_kind.addItem("Транспорт", "vehicle")
+        self.event_kind.currentIndexChanged.connect(self._reload_events)
+        event_layout.addWidget(self.event_kind)
+        self.event_list = QListWidget()
+        self.event_list.setMinimumHeight(110)
+        self.event_list.itemClicked.connect(self._jump_event)
+        event_layout.addWidget(self.event_list, 1)
+        side_layout.addWidget(event_panel)
+
         calendar_panel = QWidget()
         calendar_panel.setObjectName("ArchivePanel")
         calendar_layout = QVBoxLayout(calendar_panel)
@@ -710,7 +769,8 @@ class PlaybackWidget(QWidget):
             (cell["channel"].name, cell["segments"], ROW_COLORS[index % len(ROW_COLORS)])
             for index, cell in enumerate(self.cells)
         ]
-        self.timeline.set_rows(day, rows)
+        self.timeline.set_rows(day, rows, [cell["channel"].key for cell in self.cells])
+        self._reload_events()
         self.legend.set_items([(color, "") for _name, _segments, color in rows] or [
             ("#22d3ee", ""),
             ("#d946ef", ""),
@@ -808,11 +868,14 @@ class PlaybackWidget(QWidget):
         cell = self.cells[min(self.selected_index, len(self.cells) - 1)]
         start = self.start_edit.dateTime().toPython()
         end = self.end_edit.dateTime().toPython()
-        dest, _ = QFileDialog.getSaveFileName(self, "Экспорт", "архив.mkv", "Видео (*.mkv *.mp4)")
+        dest, _ = QFileDialog.getSaveFileName(self, "Экспорт", "архив.mp4", "Видео MP4 (*.mp4);;Видео MKV (*.mkv)")
         if not dest:
             return
+        path = Path(dest)
+        if path.suffix.lower() not in {".mp4", ".mkv"}:
+            path = path.with_suffix(".mp4")
         try:
-            export_interval(cell["segments"], start, end, Path(dest))
+            export_interval(cell["segments"], start, end, path)
         except Exception as exc:
             QMessageBox.warning(self, "Экспорт", str(exc))
 
@@ -963,6 +1026,42 @@ class PlaybackWidget(QWidget):
         self.layout_size = int(self.grid_box.currentData() or 4)
         self.enlarged = False
         self.search()
+
+    def _scrub(self, moment: datetime) -> None:
+        self._scrub_moment = moment
+        self.playhead = moment
+        self.timeline_clock.setText(moment.strftime("%H:%M:%S"))
+        if not self._scrub_timer.isActive():
+            self._scrub_timer.start(80)
+
+    def _flush_scrub(self) -> None:
+        moment = self._scrub_moment
+        if moment is not None:
+            self.seek(moment)
+
+    def _reload_events(self) -> None:
+        start = self.start_edit.dateTime().toPython()
+        end = self.end_edit.dateTime().toPython()
+        keys = {channel.key for _camera, channel in self._checked_channels()}
+        kind = str(self.event_kind.currentData() or "")
+        events = filter_events(load_events(limit=4000), kind=kind, channel_keys=keys or None, start=start, end=end)
+        self.timeline.set_events(events)
+        self.event_list.clear()
+        for event in reversed(events[-300:]):
+            moment = event_moment(event)
+            stamp = moment.strftime("%H:%M:%S") if moment else event.at
+            label = EVENT_LABELS.get(event.kind, event.kind)
+            item = QListWidgetItem(f"{stamp}  {event.channel_name}: {label}")
+            item.setData(Qt.ItemDataRole.UserRole, event.at)
+            self.event_list.addItem(item)
+
+    def _jump_event(self, item: QListWidgetItem) -> None:
+        raw = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        try:
+            moment = datetime.fromisoformat(raw)
+        except ValueError:
+            return
+        self.seek(moment)
 
     def _speed_changed(self) -> None:
         self.speed = float(self.speed_box.currentData() or 1.0)

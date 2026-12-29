@@ -43,6 +43,45 @@ def append_event(event: DetectEvent, path: Path | None = None) -> None:
             handle.write(line + "\n")
 
 
+EVENT_LABELS = {
+    "motion": "Движение",
+    "person": "Человек",
+    "vehicle": "Транспорт",
+}
+
+
+def event_moment(event: DetectEvent) -> datetime | None:
+    try:
+        return datetime.fromisoformat(event.at)
+    except ValueError:
+        return None
+
+
+def filter_events(
+    events: list[DetectEvent],
+    *,
+    kind: str = "",
+    channel_keys: set[str] | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> list[DetectEvent]:
+    chosen: list[DetectEvent] = []
+    for event in events:
+        if kind and event.kind != kind:
+            continue
+        if channel_keys is not None and event.channel_key not in channel_keys:
+            continue
+        moment = event_moment(event)
+        if moment is None:
+            continue
+        if start is not None and moment < start:
+            continue
+        if end is not None and moment > end:
+            continue
+        chosen.append(event)
+    return chosen
+
+
 def load_events(path: Path | None = None, limit: int = 500) -> list[DetectEvent]:
     file_path = path or events_path()
     if not file_path.exists():
