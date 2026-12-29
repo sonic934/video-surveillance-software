@@ -405,6 +405,7 @@ class AppSettings:
     raise_process_priority: bool = False
     autostart: bool = False
     close_to_tray: bool = True
+    notify: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -420,6 +421,7 @@ class AppSettings:
             "raise_process_priority": self.raise_process_priority,
             "autostart": self.autostart,
             "close_to_tray": self.close_to_tray,
+            "notify": dict(self.notify or {}),
         }
 
     @classmethod
@@ -445,6 +447,7 @@ class AppSettings:
             raise_process_priority=bool(data.get("raise_process_priority", False)),
             autostart=bool(data.get("autostart", False)),
             close_to_tray=bool(data.get("close_to_tray", True)),
+            notify=dict(data.get("notify") or {}),
         )
 
 

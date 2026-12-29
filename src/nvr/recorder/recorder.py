@@ -12,8 +12,11 @@ from pathlib import Path
 
 from nvr.archive.catalog import camera_dir
 from nvr.archive.kinds import kind_for_mode, write_kind
+import cv2
+
 from nvr.detect.objects import ObjectDetector
 from nvr.events import append_event, make_event
+from nvr.notify import AlarmNotifier, NotifySettings
 from nvr.models import (
     RECORD_CHANNELS,
     Camera,
@@ -37,6 +40,7 @@ from nvr.recorder.ffmpeg import (
 )
 from nvr.recorder.motion import MotionDetector
 from nvr.recorder.storage import EMERGENCY_FREE_GB, cleanup_storage, free_gb
+from nvr.streams.crop import crop_frame
 
 NO_OUTPUT_SECONDS = 8.0
 from nvr.winjob import assign_child, stop_child
@@ -133,6 +137,8 @@ class RecordJob:
         self.encoder = "libx264"
         self.encode_ffmpeg = ""
         self.objects: ObjectDetector | None = None
+        self.notify_settings = NotifySettings()
+        self.notifier = AlarmNotifier()
         self._detect_at: dict[str, float] = {}
         self._ffmpeg_exe = ""
         self._option_error = ""
@@ -432,6 +438,7 @@ class RecordJob:
                 channel = next((item for item in self._motion_channels() if item.key == key), None)
                 if channel is not None:
                     append_event(make_event(self.camera.id, channel.key, channel.name, "motion"))
+                    self._notify(frame, channel, "motion", 0.0)
         return fired
 
     def _detect_objects(self, frame, motion_keys: list[str]) -> list[str]:
@@ -464,8 +471,30 @@ class RecordJob:
             append_event(
                 make_event(self.camera.id, channel.key, channel.name, best.kind, best.confidence)
             )
+            self._notify(frame, channel, best.kind, best.confidence)
             found.append(channel.key)
         return found
+
+    def _notify(self, frame, channel, kind: str, confidence: float) -> None:
+        settings = self.notify_settings
+        if not self.notifier.allows(settings, self.camera.id, kind):
+            return
+        jpeg = None
+        try:
+            region = crop_frame(frame, channel.crop)
+            ok, encoded = cv2.imencode(".jpg", region)
+            if ok:
+                jpeg = encoded.tobytes()
+        except Exception:
+            jpeg = None
+        label = {"person": "человек", "vehicle": "транспорт", "motion": "движение"}.get(kind, kind)
+        text = f"{channel.name}: {label}, уверенность {confidence:.2f}"
+        threading.Thread(
+            target=self.notifier.send,
+            args=(settings, text, jpeg),
+            name="alarm-notify",
+            daemon=True,
+        ).start()
 
 
 class RecorderService:
@@ -480,6 +509,8 @@ class RecorderService:
         self._stopping_procs: list[tuple[float, subprocess.Popen]] = []
         self._wake = threading.Event()
         self.objects = ObjectDetector()
+        self.notify_settings = NotifySettings()
+        self.notifier = AlarmNotifier()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -581,6 +612,8 @@ class RecorderService:
             jobs = [job for job in self.jobs.values() if job.target.camera_id == camera_id]
         for job in jobs:
             job.objects = self.objects
+            job.notify_settings = self.notify_settings
+            job.notifier = self.notifier
             for key in job.on_frame(frame):
                 if key not in fired:
                     fired.append(key)

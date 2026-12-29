@@ -64,6 +64,29 @@ def _decrypt_cameras(items: list[dict]) -> list[Camera]:
     return cameras
 
 
+def _encrypt_notify(data: dict) -> dict:
+    result = dict(data or {})
+    for key in ("telegram_token", "vk_token"):
+        value = str(result.get(key) or "")
+        if value and not is_encrypted(value):
+            result[key] = encrypt_secret(value)
+    return result
+
+
+def _decrypt_notify(data: dict) -> dict:
+    result = dict(data or {})
+    for key in ("telegram_token", "vk_token"):
+        stored = str(result.get(key) or "")
+        if not stored:
+            continue
+        try:
+            result[key] = decrypt_secret(stored)
+        except Exception:
+            log.exception("Не удалось расшифровать токен уведомлений")
+            result[key] = ""
+    return result
+
+
 def load_settings(path: Path | None = None) -> AppSettings:
     file_path = path or config_path()
     if not file_path.exists():
@@ -85,6 +108,7 @@ def load_settings(path: Path | None = None) -> AppSettings:
     cameras = _decrypt_cameras(cameras_raw)
     raw = dict(raw)
     raw["cameras"] = [c.to_dict() for c in cameras]
+    raw["notify"] = _decrypt_notify(raw.get("notify") or {})
     try:
         settings = AppSettings.from_dict(raw)
     except Exception:
@@ -110,6 +134,7 @@ def save_settings(settings: AppSettings, path: Path | None = None) -> None:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     payload = settings.to_dict()
     payload["cameras"] = _encrypt_cameras(settings.cameras)
+    payload["notify"] = _encrypt_notify(settings.notify)
     tmp = file_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(file_path)

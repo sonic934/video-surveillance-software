@@ -65,6 +65,7 @@ from nvr.ui.discovery_dialog import DiscoveryDialog
 from nvr.ui.live_grid import LiveGrid
 from nvr.ui.playback_widget import PlaybackWidget
 from nvr.ui.ptz_panel import PtzPanel
+from nvr.notify import NotifySettings
 from nvr.ui.login_dialog import LoginDialog
 from nvr.ui.settings_page import SettingsPage
 from nvr.ui.tray import TrayController, app_icon
@@ -231,6 +232,7 @@ class MainWindow(QMainWindow):
         self.settings_page.btn_save.clicked.connect(self.save_settings_page)
         self.settings_page.checkUpdatesRequested.connect(lambda: self.check_for_updates(manual=True))
         self.settings_page.load(settings)
+        self.settings_page.set_cameras(settings.cameras)
 
         self.stats_timer = QTimer(self)
         self.stats_timer.timeout.connect(self._update_stats)
@@ -249,6 +251,7 @@ class MainWindow(QMainWindow):
             return
         self._runtime_started = True
         self.recorder.start()
+        self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
         self.presenter.start()
         apply_process_priority(self.settings.raise_process_priority)
         if self.settings.auto_connect or self.demo:
@@ -447,6 +450,7 @@ class MainWindow(QMainWindow):
             self.devices.set_cameras(self.settings.cameras)
         if index == 3:
             self.settings_page.load(self.settings)
+            self.settings_page.set_cameras(self.settings.cameras)
             self._refresh_archive_usage(force=True)
 
     def camera_by_id(self, camera_id: str) -> Camera | None:
@@ -479,6 +483,7 @@ class MainWindow(QMainWindow):
                 self.selected_camera_id = channels[0].camera_id
         self.tree.set_cameras(self.settings.cameras, self.selected_channel_key)
         self.devices.set_cameras(self.settings.cameras)
+        self.settings_page.set_cameras(self.settings.cameras)
         self.grid.selected_key = self.selected_channel_key
         self._update_ptz_panel()
         self._sync_record_button()
@@ -902,6 +907,7 @@ class MainWindow(QMainWindow):
         if not self._require(PERM_SETTINGS):
             return
         self.settings_page.apply_to(self.settings)
+        self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
         self.recorder.force_stop = self.settings.recording.mode == "off"
         if self.settings.recording.mode != "off":
             self._record_mode_before_stop = self.settings.recording.mode
