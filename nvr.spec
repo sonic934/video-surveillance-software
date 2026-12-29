@@ -89,7 +89,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(root / "scripts" / "pyi_rth_onvifnvr.py")],
     excludes=EXCLUDES,
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
@@ -194,8 +194,8 @@ a.datas = [entry for entry in a.datas if _keep(entry[0])]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-# UPX is safe for the bootloader and ordinary libraries. Qt plugins and the
-# Python/MSVC runtimes are left uncompressed: packed copies of those often fail to load.
+# UPX is disabled. Packed .pyd and DLL files are a common cause of silent
+# startup failures on Windows. The exclude list is unused while upx=False.
 _UPX_EXCLUDE = [
     "python3.dll",
     "python312.dll",
@@ -232,7 +232,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=_UPX_EXCLUDE,
     console=False,
     disable_windowed_traceback=False,

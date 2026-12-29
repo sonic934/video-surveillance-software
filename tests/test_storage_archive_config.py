@@ -26,7 +26,7 @@ def test_user_data_stays_out_of_bundle_dir(tmp_path, monkeypatch):
     data = app_data_dir()
     assert data.name in {"onvif-nvr", "OnvifNvr"}
     assert tmp_path in data.parents
-    assert log_file().parent == data
+    assert log_file() == data / "logs" / "app.log"
     assert default_storage_dir().name in {"onvif-nvr", "OnvifNvr"}
     bundle = tmp_path / "mei-extract"
     bundle.mkdir()

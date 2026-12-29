@@ -34,6 +34,12 @@ def default_snapshot_dir() -> Path:
     return path
 
 
-def log_file() -> Path:
-    path = app_data_dir() / "nvr.log"
+def log_dir() -> Path:
+    path = app_data_dir() / "logs"
+    path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def log_file() -> Path:
+    """Журнал с первой строки запуска: %APPDATA%\\OnvifNvr\\logs\\app.log."""
+    return log_dir() / "app.log"

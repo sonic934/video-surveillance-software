@@ -61,7 +61,7 @@ python run.py --demo
 Файлы настроек:
 
 - Windows: `%APPDATA%\OnvifNvr\settings.json`
-- журнал: `%APPDATA%\OnvifNvr\nvr.log`
+- журнал: `%APPDATA%\OnvifNvr\logs\app.log`
 
 ## Обновления
 
@@ -71,7 +71,7 @@ python run.py --demo
 
 ## Сборка EXE для Windows
 
-Сборку нужно выполнять на Windows. Для уменьшения размера желателен UPX в `PATH`.
+Сборку нужно выполнять на Windows. UPX не используется: упакованные библиотеки на части компьютеров мешают запуску.
 
 ```bat
 scripts\build_windows.bat

@@ -16,14 +16,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install UPX
-        shell: pwsh
-        run: |
-          $zip = "$env:RUNNER_TEMP\upx.zip"
-          Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v4.2.4/upx-4.2.4-win64.zip" -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\upx" -Force
-          $upx = Get-ChildItem "$env:RUNNER_TEMP\upx" -Recurse -Filter upx.exe | Select-Object -First 1
-          echo "$($upx.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip

@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -46,6 +46,32 @@ class FrameBridge(QObject):
     statusReady = Signal(str, str)
 
 
+class ProbeWorker(QThread):
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, camera: Camera, parent=None) -> None:
+        super().__init__(parent)
+        self.camera = camera
+
+    def run(self) -> None:  # noqa: N802
+        try:
+            client = OnvifClient(
+                self.camera.host,
+                self.camera.port,
+                self.camera.username,
+                self.camera.password,
+                self.camera.onvif_path,
+                timeout=8.0,
+            )
+            client.connect()
+            client.apply_to_camera(self.camera)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            return
+        self.finished_ok.emit(self.camera)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings: AppSettings, demo: bool = False) -> None:
         super().__init__()
@@ -63,6 +89,9 @@ class MainWindow(QMainWindow):
         self._ptz_client: OnvifClient | None = None
         self._update_worker: CheckWorker | None = None
         self._update_manual = False
+        self._probe_worker: ProbeWorker | None = None
+        self._probe_then_add = False
+        self._runtime_started = False
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -96,10 +125,15 @@ class MainWindow(QMainWindow):
         self.frame_timer.timeout.connect(self._poll_frames)
         self.frame_timer.start(80)
         cpu_percent()
-
-        self.recorder.start()
         self._refresh_all()
-        if settings.auto_connect or demo:
+
+    def start_runtime(self) -> None:
+        """Фоновые службы после показа окна: запись, потоки, статистика диска."""
+        if self._runtime_started:
+            return
+        self._runtime_started = True
+        self.recorder.start()
+        if self.settings.auto_connect or self.demo:
             self._start_streams()
         self._update_stats()
 
@@ -460,11 +494,9 @@ class MainWindow(QMainWindow):
             return
         camera = dialog.result_camera()
         if camera.host:
-            self._probe_camera(camera)
-        self.settings.cameras.append(camera)
-        self._persist()
-        self._refresh_all()
-        self._start_streams()
+            self._probe_camera(camera, add_after=True)
+            return
+        self._finish_add_camera(camera)
 
     def edit_camera(self, camera_id: str) -> None:
         camera = self.camera_by_id(camera_id)
@@ -494,34 +526,54 @@ class MainWindow(QMainWindow):
         camera = dialog.selected_camera()
         if not camera:
             return
-        self._probe_camera(camera)
-        self.settings.cameras.append(camera)
-        self._persist()
-        self._refresh_all()
-        self._start_streams()
+        self._probe_camera(camera, add_after=True)
 
     def connect_camera(self, camera_id: str) -> None:
         camera = self.camera_by_id(camera_id)
         if not camera:
             return
-        self._probe_camera(camera)
+        self._probe_camera(camera, add_after=False)
+
+    def _probe_camera(self, camera: Camera, add_after: bool = False) -> None:
+        if not camera.host or camera.host == "demo":
+            if add_after:
+                self._finish_add_camera(camera)
+            return
+        if self._probe_worker and self._probe_worker.isRunning():
+            self.statusBar().showMessage("Подключение к камере уже выполняется", 4000)
+            return
+        self._probe_then_add = add_after
+        self.statusBar().showMessage(f"Подключение к {camera.name or camera.host}…")
+        worker = ProbeWorker(camera, self)
+        worker.finished_ok.connect(self._on_probe_ok)
+        worker.failed.connect(self._on_probe_failed)
+        self._probe_worker = worker
+        worker.start()
+
+    def _on_probe_ok(self, camera: Camera) -> None:
+        self.statusBar().showMessage(
+            f"{camera.name}: {camera.manufacturer} {camera.model}",
+            5000,
+        )
+        if self._probe_then_add:
+            self._finish_add_camera(camera)
+            return
         self._persist()
         self._refresh_all()
         self._start_streams()
 
-    def _probe_camera(self, camera: Camera) -> None:
-        if not camera.host or camera.host == "demo":
-            return
-        try:
-            client = OnvifClient(camera.host, camera.port, camera.username, camera.password, camera.onvif_path)
-            client.connect()
-            client.apply_to_camera(camera)
-            self.statusBar().showMessage(
-                f"{camera.name}: {camera.manufacturer} {camera.model}, профилей: {len(client.profiles)}",
-                5000,
-            )
-        except Exception as exc:
-            QMessageBox.warning(self, S.CONNECT, f"{S.CONNECT_FAIL}: {exc}")
+    def _on_probe_failed(self, message: str) -> None:
+        QMessageBox.warning(self, S.CONNECT, f"{S.CONNECT_FAIL}: {message}")
+        if self._probe_then_add and self._probe_worker is not None:
+            # Камеру всё равно можно добавить: потоки откроются после ручной правки.
+            self._finish_add_camera(self._probe_worker.camera)
+
+    def _finish_add_camera(self, camera: Camera) -> None:
+        if all(existing.id != camera.id for existing in self.settings.cameras):
+            self.settings.cameras.append(camera)
+        self._persist()
+        self._refresh_all()
+        self._start_streams()
 
     def take_snapshot(self) -> None:
         camera, channel = self.channel_by_key(self.selected_channel_key)

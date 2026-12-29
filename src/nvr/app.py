@@ -4,29 +4,17 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from copy import deepcopy
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
-
 from nvr import __app_name__
-from nvr.config import load_settings, save_settings
-from nvr.demo import demo_cameras
-from nvr.paths import app_data_dir, default_snapshot_dir, default_storage_dir, log_file
-from nvr.ui.main_window import MainWindow
-from nvr.ui.styles import APP_QSS
+from nvr.bootlog import boot_log, setup_logging, show_crash_dialog
+from nvr.paths import app_data_dir, default_snapshot_dir, default_storage_dir
+from nvr.single_instance import acquire_single_instance
 
-
-def setup_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[
-            logging.FileHandler(log_file(), encoding="utf-8"),
-            logging.StreamHandler(sys.stdout),
-        ],
-    )
+log = logging.getLogger(__name__)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -37,8 +25,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    boot_log("main: вход")
     setup_logging()
+    log.info("Старт pid=%s frozen=%s exe=%s", os.getpid(), getattr(sys, "frozen", False), sys.executable)
+    try:
+        return _run(argv)
+    except Exception:
+        log.exception("Сбой запуска")
+        show_crash_dialog(logging.Formatter().formatException(sys.exc_info()))
+        return 1
+
+
+def _run(argv: list[str] | None) -> int:
+    args = parse_args(argv)
+    if not acquire_single_instance():
+        return 0
+
+    from PySide6.QtWidgets import QApplication
+
+    from nvr.config import load_settings, save_settings
+    from nvr.demo import demo_cameras
+    from nvr.ui.main_window import MainWindow
+    from nvr.ui.styles import APP_QSS
+
+    log.info("Настройки и интерфейс загружаются")
     config_path = Path(args.config) if args.config else None
     settings = load_settings(config_path)
     if not settings.recording.storage_path:
@@ -66,6 +76,10 @@ def main(argv: list[str] | None = None) -> int:
     app.setStyleSheet(APP_QSS)
     window = MainWindow(runtime, demo=args.demo)
     window.show()
+    window.raise_()
+    window.activateWindow()
+    log.info("Главное окно показано")
+    window.start_runtime()
     window.schedule_startup_update_check()
     if not args.demo:
         save_settings(settings, config_path)
