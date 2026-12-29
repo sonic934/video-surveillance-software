@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -23,10 +25,12 @@ from PySide6.QtWidgets import (
 )
 
 from nvr import __version__
+from nvr.access import ROLE_ADMIN, ROLE_LABELS, ROLE_OPERATOR, ROLE_VIEWER
 from nvr.models import AppSettings
 from nvr.recorder.storage import EMERGENCY_FREE_GB, archive_usage_bytes, format_archive_usage
 from nvr.ui import strings as S
 from nvr.update import GITHUB_OWNER, GITHUB_REPO
+from nvr.users import delete_user, load_users, upsert_user
 
 
 def _hint(text: str) -> QLabel:
@@ -180,6 +184,46 @@ class SettingsPage(QWidget):
         update_layout.addWidget(self.btn_check_updates)
         layout.addWidget(update_box)
 
+        users_box = QGroupBox("Пользователи и доступ")
+        users_layout = QVBoxLayout(users_box)
+        self.users_list = QListWidget()
+        self.users_list.setMinimumHeight(90)
+        users_layout.addWidget(self.users_list)
+        user_form = QFormLayout()
+        self.user_name = QLineEdit()
+        self.user_password = QLineEdit()
+        self.user_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.user_password.setPlaceholderText("не короче 6 символов")
+        self.user_role = QComboBox()
+        self.user_role.addItem(ROLE_LABELS[ROLE_ADMIN], ROLE_ADMIN)
+        self.user_role.addItem(ROLE_LABELS[ROLE_OPERATOR], ROLE_OPERATOR)
+        self.user_role.addItem(ROLE_LABELS[ROLE_VIEWER], ROLE_VIEWER)
+        user_form.addRow("Имя", self.user_name)
+        user_form.addRow("Пароль", self.user_password)
+        user_form.addRow("Роль", self.user_role)
+        users_layout.addLayout(user_form)
+        user_buttons = QHBoxLayout()
+        self.btn_user_save = QPushButton("Сохранить пользователя")
+        self.btn_user_delete = QPushButton("Удалить пользователя")
+        self.btn_user_save.clicked.connect(self._save_user)
+        self.btn_user_delete.clicked.connect(self._delete_user)
+        user_buttons.addWidget(self.btn_user_save)
+        user_buttons.addWidget(self.btn_user_delete)
+        users_layout.addLayout(user_buttons)
+        users_layout.addWidget(
+            _hint(
+                "Пока список пуст, программа открывается без пароля. "
+                "Первый пользователь с ролью «Администратор» включает вход при запуске и при открытии из области уведомлений. "
+                "Администратор меняет настройки, камеры и пользователей. "
+                "Оператор смотрит камеры, управляет PTZ, записью и экспортом архива. "
+                "Наблюдатель только смотрит живое видео и архив. "
+                "Пароли хранятся как хеш PBKDF2, исходный пароль в файл не записывается."
+            )
+        )
+        layout.addWidget(users_box)
+        self.users_box = users_box
+        self.reload_users()
+
         self.btn_save = QPushButton(S.SAVE)
         layout.addWidget(self.btn_save)
         layout.addStretch(1)
@@ -236,3 +280,36 @@ class SettingsPage(QWidget):
         path = QFileDialog.getExistingDirectory(self, "Папка снимков", self.snapshots.text())
         if path:
             self.snapshots.setText(path)
+
+    def reload_users(self) -> None:
+        self.users_list.clear()
+        for user in load_users():
+            self.users_list.addItem(f"{user.username} — {ROLE_LABELS.get(user.role, user.role)}")
+
+    def set_users_enabled(self, enabled: bool) -> None:
+        self.users_box.setEnabled(enabled)
+
+    def _save_user(self) -> None:
+        try:
+            upsert_user(self.user_name.text(), self.user_password.text(), str(self.user_role.currentData()))
+        except ValueError as exc:
+            QMessageBox.warning(self, "Пользователи", str(exc))
+            return
+        self.user_password.clear()
+        self.reload_users()
+        QMessageBox.information(self, "Пользователи", "Пользователь сохранён. Пароль записан только в виде хеша.")
+
+    def _delete_user(self) -> None:
+        item = self.users_list.currentItem()
+        name = self.user_name.text().strip()
+        if item is not None and not name:
+            name = item.text().split(" — ", 1)[0]
+        if not name:
+            QMessageBox.warning(self, "Пользователи", "Выберите пользователя или укажите имя.")
+            return
+        try:
+            delete_user(name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Пользователи", str(exc))
+            return
+        self.reload_users()
