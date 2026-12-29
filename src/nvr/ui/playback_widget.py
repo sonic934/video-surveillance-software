@@ -688,6 +688,8 @@ class PlaybackWidget(QWidget):
             range_end=end,
         )
         checked = self._checked_channels()
+        for player in self.players:
+            player.close()
         self.cells = []
         self.players = []
         for camera, channel in checked[: self.layout_size]:

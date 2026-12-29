@@ -129,6 +129,33 @@ class ProbeWorker(QThread):
         self.finished_ok.emit(self.camera)
 
 
+class PtzCommandWorker(QThread):
+    failed = Signal(str)
+    presetsReady = Signal(object)
+
+    def __init__(self, client: OnvifClient, action: str, payload: tuple = (), parent=None) -> None:
+        super().__init__(parent)
+        self.client = client
+        self.action = action
+        self.payload = payload
+
+    def run(self) -> None:  # noqa: N802
+        try:
+            if self.action == "move":
+                pan, tilt, zoom = self.payload
+                self.client.continuous_move(pan, tilt, zoom)
+            elif self.action == "stop":
+                self.client.stop()
+            elif self.action == "goto":
+                self.client.goto_preset(str(self.payload[0]))
+            elif self.action == "set":
+                self.client.set_preset(str(self.payload[0]))
+            elif self.action == "presets":
+                self.presetsReady.emit(self.client.get_presets())
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings: AppSettings, demo: bool = False) -> None:
         super().__init__()
@@ -145,6 +172,7 @@ class MainWindow(QMainWindow):
         self.selected_camera_id = settings.selected_camera_id
         self.motion_flags: dict[str, float] = {}
         self._ptz_client: OnvifClient | None = None
+        self._ptz_camera_id = ""
         self._update_worker: CheckWorker | None = None
         self._update_manual = False
         self._probe_worker: ProbeWorker | None = None
@@ -593,10 +621,13 @@ class MainWindow(QMainWindow):
         enabled = bool(camera and camera.ptz_supported)
         self.ptz.set_enabled_ptz(enabled)
         if enabled and camera and camera.host and camera.host != "demo":
-            self._ptz_client = None
-            self.ptz.set_presets([])
-            if self._ptz_worker is not None and self._ptz_worker.isRunning():
+            if self._ptz_client is not None and self._ptz_camera_id == camera.id:
                 return
+            if self._ptz_worker is not None and self._ptz_worker.isRunning() and self._ptz_camera_id == camera.id:
+                return
+            self._ptz_client = None
+            self._ptz_camera_id = camera.id
+            self.ptz.set_presets([])
             worker = PtzLoadWorker(camera, self)
             worker.loaded.connect(self._on_ptz_loaded)
             worker.failed.connect(self._on_ptz_failed)
@@ -607,14 +638,17 @@ class MainWindow(QMainWindow):
 
             self.ptz.set_presets([PtzPreset("1", "Двор"), PtzPreset("2", "Калитка")])
             self._ptz_client = None
+            self._ptz_camera_id = camera.id if camera else ""
         else:
             self._ptz_client = None
+            self._ptz_camera_id = ""
             self.ptz.set_presets([])
 
     def _on_ptz_loaded(self, camera_id: str, client, presets) -> None:
         if camera_id != self.selected_camera_id:
             return
         self._ptz_client = client
+        self._ptz_camera_id = camera_id
         self.ptz.set_presets(presets)
 
     def _on_ptz_failed(self, camera_id: str, message: str) -> None:
@@ -624,48 +658,39 @@ class MainWindow(QMainWindow):
         self._ptz_client = None
         self.ptz.set_presets([])
 
+    def _run_ptz(self, action: str, payload: tuple = ()) -> None:
+        if self.demo or not self._ptz_client:
+            return
+        worker = PtzCommandWorker(self._ptz_client, action, payload, self)
+        if action in ("goto", "set"):
+            worker.failed.connect(lambda message: QMessageBox.warning(self, S.PTZ, message))
+        elif action == "move":
+            worker.failed.connect(lambda message: self.statusBar().showMessage(message, 4000))
+        worker.start()
+
     def _ptz_move(self, pan: float, tilt: float, zoom: float) -> None:
-        if self.demo:
-            return
-        if not self._ptz_client:
-            return
-        try:
-            self._ptz_client.continuous_move(pan, tilt, zoom)
-        except OnvifError as exc:
-            self.statusBar().showMessage(str(exc), 4000)
+        self._run_ptz("move", (pan, tilt, zoom))
 
     def _ptz_stop(self) -> None:
-        if self.demo or not self._ptz_client:
-            return
-        try:
-            self._ptz_client.stop()
-        except OnvifError:
-            pass
+        self._run_ptz("stop")
 
     def _ptz_goto(self, token: str) -> None:
-        if self.demo or not self._ptz_client:
-            return
-        try:
-            self._ptz_client.goto_preset(token)
-        except OnvifError as exc:
-            QMessageBox.warning(self, S.PTZ, str(exc))
+        self._run_ptz("goto", (token,))
 
     def _ptz_set(self, name: str) -> None:
         if self.demo or not self._ptz_client:
             return
-        try:
-            self._ptz_client.set_preset(name)
-            self._ptz_refresh()
-        except OnvifError as exc:
-            QMessageBox.warning(self, S.PTZ, str(exc))
+        worker = PtzCommandWorker(self._ptz_client, "set", (name,), self)
+        worker.failed.connect(lambda message: QMessageBox.warning(self, S.PTZ, message))
+        worker.finished.connect(self._ptz_refresh)
+        worker.start()
 
     def _ptz_refresh(self) -> None:
         if self.demo or not self._ptz_client:
             return
-        try:
-            self.ptz.set_presets(self._ptz_client.get_presets())
-        except OnvifError:
-            pass
+        worker = PtzCommandWorker(self._ptz_client, "presets", parent=self)
+        worker.presetsReady.connect(lambda presets: self.ptz.set_presets(list(presets or [])))
+        worker.start()
 
     def add_camera(self) -> None:
         dialog = CameraDialog(parent=self)

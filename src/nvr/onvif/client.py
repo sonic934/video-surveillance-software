@@ -27,7 +27,45 @@ log = logging.getLogger(__name__)
 DEVICE_INFO_BODY = "<tds:GetDeviceInformation/>"
 CAPABILITIES_BODY = "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>"
 PROFILES_BODY = "<trt:GetProfiles/>"
+PROFILES2_BODY = "<tr2:GetProfiles><tr2:Type>All</tr2:Type></tr2:GetProfiles>"
 PTZ_NODES_BODY = "<tptz:GetNodes/>"
+
+
+def _format_host(host: str) -> str:
+    host = host or ""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
+
+
+def align_url_host(url: str, host: str, port: int | None = None, *, rewrite_port: bool = False) -> str:
+    """Подменяет адрес в URL камеры на тот, по которому клиент реально достучался.
+
+    Многие камеры в XAddr и RTSP URI пишут свой LAN-адрес. Если подключаться
+    по другому IP или проброшенному порту, без подмены следующие запросы уходят в никуда.
+    """
+    if not url or not host:
+        return url
+    parsed = urlparse(url)
+    if not parsed.scheme:
+        return url
+    advertised = parsed.hostname or ""
+    if advertised.lower() == host.lower() and not rewrite_port:
+        return url
+    target_host = host if advertised.lower() != host.lower() else advertised
+    target_port = parsed.port
+    if rewrite_port and port and advertised.lower() != host.lower():
+        target_port = int(port)
+    userinfo = ""
+    if parsed.username:
+        userinfo = quote(parsed.username, safe="")
+        if parsed.password is not None:
+            userinfo += ":" + quote(parsed.password, safe="")
+        userinfo += "@"
+    netloc = _format_host(target_host)
+    if target_port:
+        netloc = f"{netloc}:{target_port}"
+    return urlunparse((parsed.scheme, f"{userinfo}{netloc}", parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
 def inject_rtsp_credentials(uri: str, username: str, password: str) -> str:
@@ -36,7 +74,7 @@ def inject_rtsp_credentials(uri: str, username: str, password: str) -> str:
     parsed = urlparse(uri)
     if parsed.username:
         return uri
-    host = parsed.hostname or ""
+    host = _format_host(parsed.hostname or "")
     if parsed.port:
         host = f"{host}:{parsed.port}"
     user = quote(username, safe="")
@@ -49,7 +87,8 @@ def device_service_url(host: str, port: int, path: str = "/onvif/device_service"
     path = path or "/onvif/device_service"
     if not path.startswith("/"):
         path = "/" + path
-    return f"http://{host}:{int(port)}{path}"
+    scheme = "https" if int(port) == 443 else "http"
+    return f"{scheme}://{_format_host(host)}:{int(port)}{path}"
 
 
 class OnvifClient:
@@ -83,6 +122,10 @@ class OnvifClient:
             "/device_service", "/media_service"
         )
         self.ptz_url = caps.get("ptz") or ""
+        if self.media_url:
+            self.media_url = align_url_host(self.media_url, self.host, self.port, rewrite_port=True)
+        if self.ptz_url:
+            self.ptz_url = align_url_host(self.ptz_url, self.host, self.port, rewrite_port=True)
         self.profiles = self.get_profiles()
         for profile in self.profiles:
             try:
@@ -110,16 +153,37 @@ class OnvifClient:
             "http://www.onvif.org/ver10/device/wsdl/GetCapabilities",
             CAPABILITIES_BODY,
         )
-        return parse_capabilities(_tostring(root))
+        caps = parse_capabilities(_tostring(root))
+        aligned: dict[str, str] = {}
+        for key, url in caps.items():
+            aligned[key] = align_url_host(url, self.host, self.port, rewrite_port=True) if url else ""
+        return aligned
 
     def get_profiles(self) -> list[MediaProfile]:
         if not self.media_url:
             caps = self.get_capabilities()
-            self.media_url = caps.get("media") or self.device_url
+            self.media_url = caps.get("media") or caps.get("media2") or self.device_url
+        try:
+            root = self.soap.call(
+                self.media_url,
+                "http://www.onvif.org/ver10/media/wsdl/GetProfiles",
+                PROFILES_BODY,
+            )
+            profiles = parse_profiles(_tostring(root))
+            if profiles:
+                return profiles
+        except OnvifError:
+            profiles = []
+        media2 = self.media_url
+        try:
+            caps = self.get_capabilities()
+            media2 = caps.get("media2") or media2
+        except OnvifError:
+            pass
         root = self.soap.call(
-            self.media_url,
-            "http://www.onvif.org/ver10/media/wsdl/GetProfiles",
-            PROFILES_BODY,
+            media2,
+            "http://www.onvif.org/ver20/media/wsdl/GetProfiles",
+            PROFILES2_BODY,
         )
         return parse_profiles(_tostring(root))
 
@@ -133,12 +197,18 @@ class OnvifClient:
           <trt:ProfileToken>{escape(profile_token)}</trt:ProfileToken>
         </trt:GetStreamUri>
         """
-        root = self.soap.call(
-            self.media_url,
-            "http://www.onvif.org/ver10/media/wsdl/GetStreamUri",
-            body,
-        )
-        return parse_stream_uri(_tostring(root))
+        try:
+            root = self.soap.call(
+                self.media_url,
+                "http://www.onvif.org/ver10/media/wsdl/GetStreamUri",
+                body,
+            )
+            uri = parse_stream_uri(_tostring(root))
+            if uri:
+                return align_url_host(uri, self.host)
+        except OnvifError:
+            pass
+        return self._media2_stream_uri(profile_token)
 
     def get_snapshot_uri(self, profile_token: str) -> str:
         body = f"""
@@ -146,12 +216,41 @@ class OnvifClient:
           <trt:ProfileToken>{escape(profile_token)}</trt:ProfileToken>
         </trt:GetSnapshotUri>
         """
+        try:
+            root = self.soap.call(
+                self.media_url,
+                "http://www.onvif.org/ver10/media/wsdl/GetSnapshotUri",
+                body,
+            )
+            uri = parse_snapshot_uri(_tostring(root))
+            if uri:
+                return align_url_host(uri, self.host, self.port, rewrite_port=True)
+        except OnvifError:
+            pass
+        return self._media2_snapshot_uri(profile_token)
+
+    def _media2_stream_uri(self, profile_token: str) -> str:
+        body = f"""
+        <tr2:GetStreamUri>
+          <tr2:Protocol>RTSP</tr2:Protocol>
+          <tr2:ProfileToken>{escape(profile_token)}</tr2:ProfileToken>
+        </tr2:GetStreamUri>
+        """
         root = self.soap.call(
             self.media_url,
-            "http://www.onvif.org/ver10/media/wsdl/GetSnapshotUri",
+            "http://www.onvif.org/ver20/media/wsdl/GetStreamUri",
             body,
         )
-        return parse_snapshot_uri(_tostring(root))
+        return align_url_host(parse_stream_uri(_tostring(root)), self.host)
+
+    def _media2_snapshot_uri(self, profile_token: str) -> str:
+        body = f"<tr2:GetSnapshotUri><tr2:ProfileToken>{escape(profile_token)}</tr2:ProfileToken></tr2:GetSnapshotUri>"
+        root = self.soap.call(
+            self.media_url,
+            "http://www.onvif.org/ver20/media/wsdl/GetSnapshotUri",
+            body,
+        )
+        return align_url_host(parse_snapshot_uri(_tostring(root)), self.host, self.port, rewrite_port=True)
 
     def ptz_available(self) -> bool:
         if not self.ptz_url:
@@ -168,7 +267,7 @@ class OnvifClient:
                 "http://www.onvif.org/ver20/ptz/wsdl/GetNodes",
                 PTZ_NODES_BODY,
             )
-            return parse_ptz_nodes(_tostring(root)) or True
+            return parse_ptz_nodes(_tostring(root))
         except OnvifError:
             return bool(self.ptz_url)
 

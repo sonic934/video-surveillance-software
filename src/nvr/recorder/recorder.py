@@ -140,7 +140,7 @@ class RecordJob:
             return channels
         return [channel for channel in channels if channel.index == self.target.channel_index]
 
-    def update(self, camera: Camera, settings: RecordingSettings, target: RecordTarget) -> None:
+    def update(self, camera: Camera, settings: RecordingSettings, target: RecordTarget) -> subprocess.Popen | None:
         changed = (
             self.target.url != target.url
             or self.target.encode != target.encode
@@ -154,7 +154,8 @@ class RecordJob:
         self.detectors.clear()
         self._ensure_detectors()
         if changed and self.recording:
-            self.stop()
+            return self.request_stop()
+        return None
 
     def storage_root(self) -> Path:
         return Path(self.settings.storage_path)
@@ -313,6 +314,13 @@ class RecordJob:
             and time.time() >= self._retry_after
         ):
             self.start()
+        if (
+            self.mode == "motion"
+            and self.process is None
+            and time.time() < self.motion_until
+            and time.time() >= self._retry_after
+        ):
+            self.start()
         if self.mode in ("motion", "both") and self.recording and self.mode != "both":
             if time.time() > self.motion_until:
                 self.stop()
@@ -361,7 +369,7 @@ class RecorderService:
         self._thread: threading.Thread | None = None
         self.disk_blocked = False
         self.force_stop = False
-        self._stopping_procs: list[subprocess.Popen] = []
+        self._stopping_procs: list[tuple[float, subprocess.Popen]] = []
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -375,10 +383,8 @@ class RecorderService:
         with self._jobs_lock:
             jobs = list(self.jobs.values())
         for job in jobs:
-            proc = job.request_stop()
-            if proc is not None and proc not in self._stopping_procs:
-                self._stopping_procs.append(proc)
-        return list(self._stopping_procs)
+            self._remember_stopping(job.request_stop())
+        return [proc for _started, proc in self._stopping_procs]
 
     def shutdown(self, wait_s: float = 1.5) -> None:
         procs = self.request_shutdown()
@@ -389,6 +395,32 @@ class RecorderService:
             stop_child(proc, wait_s=remain)
         if self._thread:
             self._thread.join(timeout=0.4)
+
+    def _remember_stopping(self, proc: subprocess.Popen | None) -> None:
+        if proc is None:
+            return
+        with self._jobs_lock:
+            if any(existing is proc for _started, existing in self._stopping_procs):
+                return
+            self._stopping_procs.append((time.time(), proc))
+
+    def _reap_stopping(self) -> None:
+        with self._jobs_lock:
+            pending = list(self._stopping_procs)
+        remain: list[tuple[float, subprocess.Popen]] = []
+        now = time.time()
+        for started, proc in pending:
+            if proc.poll() is not None:
+                stop_child(proc, wait_s=0.05)
+                continue
+            if now - started >= 1.5:
+                stop_child(proc, wait_s=0.2)
+                continue
+            remain.append((started, proc))
+        with self._jobs_lock:
+            known = {id(proc) for _started, proc in remain}
+            extras = [item for item in self._stopping_procs if id(item[1]) not in known and item not in pending]
+            self._stopping_procs = remain + extras
 
     def sync(self, cameras: list[Camera], settings: RecordingSettings) -> None:
         self.settings = settings
@@ -401,7 +433,7 @@ class RecorderService:
         with self._jobs_lock:
             for key in list(self.jobs):
                 if key not in wanted:
-                    self.jobs[key].stop()
+                    self._remember_stopping(self.jobs[key].request_stop())
                     del self.jobs[key]
             for key, (camera, target) in wanted.items():
                 job = self.jobs.get(key)
@@ -409,11 +441,13 @@ class RecorderService:
                     job = RecordJob(camera, settings, target)
                     self.jobs[key] = job
                 else:
-                    job.update(camera, settings, target)
+                    self._remember_stopping(job.update(camera, settings, target))
                 if self.force_stop or self.disk_blocked or target.mode == "off":
-                    job.stop()
+                    self._remember_stopping(job.request_stop())
+                elif target.mode in ("continuous", "both"):
+                    job._want_recording = True
                 else:
-                    job.start_continuous_if_needed()
+                    job._want_recording = False
 
     def on_frame(self, camera_id: str, frame) -> list[str]:
         fired: list[str] = []
@@ -451,6 +485,7 @@ class RecorderService:
         while not self._stop.is_set():
             with self._jobs_lock:
                 jobs = list(self.jobs.values())
+            self._reap_stopping()
             for job in jobs:
                 try:
                     job.poll()
@@ -482,7 +517,7 @@ class RecorderService:
             with self._jobs_lock:
                 jobs = list(self.jobs.values())
             for job in jobs:
-                job.stop()
+                self._remember_stopping(job.request_stop())
             return
         if self.disk_blocked:
             log.info("Свободное место восстановлено, запись продолжается")
@@ -490,5 +525,5 @@ class RecorderService:
             with self._jobs_lock:
                 jobs = list(self.jobs.values())
             for job in jobs:
-                if job.mode != "off":
-                    job.start_continuous_if_needed()
+                if job.mode != "off" and job.mode in ("continuous", "both"):
+                    job._want_recording = True
