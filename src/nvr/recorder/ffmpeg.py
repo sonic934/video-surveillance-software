@@ -29,11 +29,14 @@ def find_ffmpeg() -> str:
 def _bundled_ffmpeg() -> str | None:
     if getattr(sys, "frozen", False):
         base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        exe_dir = Path(sys.executable).parent
         candidates = [
             base / "ffmpeg.exe",
             base / "ffmpeg",
-            Path(sys.executable).parent / "ffmpeg.exe",
-            Path(sys.executable).parent / "ffmpeg",
+            exe_dir / "ffmpeg.exe",
+            exe_dir / "ffmpeg",
+            exe_dir / "_internal" / "ffmpeg.exe",
+            exe_dir / "_internal" / "ffmpeg",
         ]
         for path in candidates:
             if path.exists():

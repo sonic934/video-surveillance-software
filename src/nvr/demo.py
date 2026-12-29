@@ -13,12 +13,26 @@ log = logging.getLogger(__name__)
 
 
 def resources_dir() -> Path:
+    import sys
+
     here = Path(__file__).resolve()
-    candidates = [
-        here.parents[2] / "resources" / "demo",
-        here.parents[1] / "resources" / "demo",
-        Path.cwd() / "resources" / "demo",
-    ]
+    candidates = []
+    if getattr(sys, "frozen", False):
+        meipass = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        candidates.extend(
+            [
+                meipass / "resources" / "demo",
+                Path(sys.executable).parent / "resources" / "demo",
+                Path(sys.executable).parent / "_internal" / "resources" / "demo",
+            ]
+        )
+    candidates.extend(
+        [
+            here.parents[2] / "resources" / "demo",
+            here.parents[1] / "resources" / "demo",
+            Path.cwd() / "resources" / "demo",
+        ]
+    )
     for path in candidates:
         if path.exists():
             return path

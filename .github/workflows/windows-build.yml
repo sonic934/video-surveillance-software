@@ -25,10 +25,14 @@ jobs:
         run: pytest -q
       - name: Build EXE
         run: pyinstaller --noconfirm --clean nvr.spec
-      - name: Zip artifact
+      - name: Pack artifact
         shell: pwsh
-        run: Compress-Archive -Path dist\OnvifNvr\* -DestinationPath dist\OnvifNvr-windows.zip
+        run: |
+          $seven = "${env:ProgramFiles}\7-Zip\7z.exe"
+          if (-not (Test-Path $seven)) { throw "7-Zip not found" }
+          & $seven a -t7z -mx=9 -m0=lzma2 -md=64m -mfb=64 -ms=on dist\OnvifNvr-windows.7z dist\OnvifNvr
+          if ($LASTEXITCODE -ne 0) { throw "7z failed: $LASTEXITCODE" }
       - uses: actions/upload-artifact@v4
         with:
           name: OnvifNvr-windows
-          path: dist/OnvifNvr-windows.zip
+          path: dist/OnvifNvr-windows.7z

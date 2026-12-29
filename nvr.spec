@@ -1,7 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
+"""Windows/Linux onedir build. Keep only Qt Widgets, one ffmpeg, and runtime libs."""
+
+import shutil
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 block_cipher = None
 root = Path(SPECPATH)
@@ -11,28 +14,69 @@ binaries = []
 hiddenimports = [
     "nvr",
     "nvr.app",
+    "nvr.ui.main_window",
     "cv2",
     "numpy",
     "requests",
     "cryptography",
-    "imageio_ffmpeg",
+    "shiboken6",
+    "PySide6.QtCore",
+    "PySide6.QtGui",
+    "PySide6.QtWidgets",
 ]
 
-for pkg in ("PySide6", "shiboken6"):
-    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
-    datas += pkg_datas
-    binaries += pkg_binaries
-    hiddenimports += pkg_hidden
-
+# One ffmpeg.exe for recording and demo clips. OpenCV keeps its own decode DLL.
+# imageio-ffmpeg is only the source of that binary and is not shipped.
 try:
     import imageio_ffmpeg
 
-    ffmpeg_exe = Path(imageio_ffmpeg.get_ffmpeg_exe())
-    binaries.append((str(ffmpeg_exe), "."))
+    staged = root / "build" / "ffmpeg-bundle" / "ffmpeg.exe"
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(imageio_ffmpeg.get_ffmpeg_exe(), staged)
+    binaries.append((str(staged), "."))
 except Exception:
     pass
 
 binaries += collect_dynamic_libs("cv2")
+
+# Modules the UI never imports. The post-filter below drops any leftovers.
+EXCLUDES = [
+    "PySide6.QtWebEngine",
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.QtWebEngineQuick",
+    "PySide6.QtQml",
+    "PySide6.QtQuick",
+    "PySide6.QtQuickWidgets",
+    "PySide6.QtQuick3D",
+    "PySide6.QtQuickControls2",
+    "PySide6.QtDesigner",
+    "PySide6.QtPdf",
+    "PySide6.QtPdfWidgets",
+    "PySide6.QtShaderTools",
+    "PySide6.QtMultimedia",
+    "PySide6.QtMultimediaWidgets",
+    "PySide6.QtOpenGL",
+    "PySide6.QtOpenGLWidgets",
+    "PySide6.Qt3DCore",
+    "PySide6.QtCharts",
+    "PySide6.QtDataVisualization",
+    "PySide6.QtGraphs",
+    "PySide6.QtBluetooth",
+    "PySide6.QtNfc",
+    "PySide6.QtSensors",
+    "PySide6.QtSerialPort",
+    "PySide6.QtPositioning",
+    "PySide6.QtLocation",
+    "PySide6.QtTest",
+    "PySide6.QtSql",
+    "PySide6.QtHelp",
+    "PySide6.QtUiTools",
+    "PySide6.QtPrintSupport",
+    "imageio_ffmpeg",
+    "tkinter",
+    "unittest",
+]
 
 a = Analysis(
     [str(root / "run.py")],
@@ -43,12 +87,108 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["PySide6.QtWebEngine", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"],
+    excludes=EXCLUDES,
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
     noarchive=False,
 )
+
+_DROP_SUBSTR = (
+    "webengine",
+    "qt6quick",
+    "qtquick",
+    "qt6qml",
+    "qtqml",
+    "/qml/",
+    "quick3d",
+    "designer",
+    "qt6pdf",
+    "qtpdf",
+    "shadertools",
+    "qmlls",
+    "qmlformat",
+    "qmllint",
+    "qmltyperegistrar",
+    "assistant.exe",
+    "linguist.exe",
+    "lupdate.exe",
+    "lrelease.exe",
+    "uic.exe",
+    "opengl32sw",
+    "qt6opengl",
+    "qtopengl",
+    "qt63d",
+    "qt3d",
+    "multimedia",
+    "qt6charts",
+    "datavisualization",
+    "qt6graphs",
+    "devtools",
+    ".pak",
+    "v8_context_snapshot",
+    "imageio_ffmpeg",
+    "ffmpeg-win-",
+    ".pyi",
+    "/include/",
+    ".debug.",
+)
+
+_KEEP_QT_ROOT = {
+    "qt6core.dll",
+    "qt6gui.dll",
+    "qt6widgets.dll",
+    "qt6network.dll",
+    "qtcore.pyd",
+    "qtgui.pyd",
+    "qtwidgets.pyd",
+    "qtnetwork.pyd",
+    "pyside6.abi3.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "concrt140.dll",
+    "vccorlib140.dll",
+    "vcamp140.dll",
+    "vcomp140.dll",
+}
+_KEEP_PLUGIN_DIRS = {"platforms", "styles", "imageformats", "iconengines"}
+_KEEP_PLATFORMS = {"qwindows.dll", "qdirect2d.dll", "qminimal.dll", "qoffscreen.dll"}
+_KEEP_IMAGEFORMATS = {"qjpeg.dll", "qico.dll", "qgif.dll", "qicns.dll"}
+_KEEP_TRANSLATIONS = {"qt_ru.qm", "qtbase_ru.qm"}
+
+
+def _keep(dest_name: str) -> bool:
+    name = dest_name.replace("\\", "/").lower()
+    base = name.rsplit("/", 1)[-1]
+    if any(part in name for part in _DROP_SUBSTR):
+        return False
+    if name.startswith("pyside6/") or "/pyside6/" in name:
+        rel = name.split("pyside6/", 1)[1]
+        if "/" not in rel:
+            return rel in _KEEP_QT_ROOT
+        if rel.startswith("plugins/"):
+            parts = rel.split("/")
+            if len(parts) < 3 or parts[1] not in _KEEP_PLUGIN_DIRS:
+                return False
+            if parts[1] == "platforms":
+                return parts[2] in _KEEP_PLATFORMS
+            if parts[1] == "imageformats":
+                return parts[2] in _KEEP_IMAGEFORMATS
+            return True
+        if rel.startswith("translations/"):
+            return base in _KEEP_TRANSLATIONS
+        if rel == "resources/icudtl.dat":
+            return True
+        return False
+    return True
+
+
+a.binaries = [entry for entry in a.binaries if _keep(entry[0])]
+a.datas = [entry for entry in a.datas if _keep(entry[0])]
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,

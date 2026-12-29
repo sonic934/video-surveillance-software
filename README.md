@@ -65,7 +65,7 @@ python run.py --demo
 
 ## Сборка EXE для Windows
 
-Сборку нужно выполнять на Windows.
+Сборку нужно выполнять на Windows. Нужен 7-Zip.
 
 ```bat
 scripts\build_windows.bat
@@ -80,9 +80,11 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 Результат:
 
 - `dist\OnvifNvr\OnvifNvr.exe` — программа (рядом лежат библиотеки, папку нужно копировать целиком);
-- `dist\OnvifNvr-windows.zip` — архив для переноса на другой компьютер.
+- `dist\OnvifNvr-windows.7z` — сжатый архив для переноса на другой компьютер.
 
-Если репозиторий подключён к GitHub Actions, workflow `.github/workflows/windows-build.yml` собирает тот же zip на `windows-latest` и публикует артефакт **OnvifNvr-windows**. Origin CI в этом репозитории гоняет тесты на Linux и не собирает Windows EXE.
+В сборку входят только модули Qt Widgets, один `ffmpeg.exe` для записи и библиотека OpenCV для просмотра. Неиспользуемые модули Qt (WebEngine, Qml/Quick, Designer и другие) не кладутся.
+
+Если репозиторий подключён к GitHub Actions, workflow `.github/workflows/windows-build.yml` собирает тот же архив на `windows-latest` и публикует артефакт **OnvifNvr-windows**. Origin CI в этом репозитории гоняет тесты на Linux и не собирает Windows EXE.
 
 ## Тесты
 
