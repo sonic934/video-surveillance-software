@@ -40,6 +40,7 @@ class VideoWidget(QWidget):
         self.selected = False
         self.timestamp = ""
         self.show_timestamp = False
+        self.host = ""
         self._pixmap: QPixmap | None = None
         self.setMinimumSize(80, 45)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -94,46 +95,54 @@ class VideoWidget(QWidget):
         font = QFont()
         font.setPointSize(9)
         painter.setFont(font)
+        right = self._header_right()
+        right_w = painter.fontMetrics().horizontalAdvance(right) + 16 if right else 0
+        right_limit = self.width() - right_w - 16 if right else self.width() - 12
+        title_w = 0
         if self.title:
-            metrics_w = painter.fontMetrics().horizontalAdvance(self.title) + 16
+            title_w = painter.fontMetrics().horizontalAdvance(self.title)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(8, 12, 18, 180))
-            painter.drawRoundedRect(10, 10, metrics_w, 22, 6, 6)
+            painter.setBrush(QColor(8, 12, 18, 170))
+            painter.drawRoundedRect(8, 8, min(title_w + 12, max(24, right_limit - 16)), 22, 6, 6)
             painter.setPen(QColor("#f4fbff"))
-            painter.drawText(18, 26, self.title)
-        stamp_visible = bool(self.show_timestamp and self.timestamp)
-        if stamp_visible:
-            tw = painter.fontMetrics().horizontalAdvance(self.timestamp) + 18
-            chip_x = max(8, self.width() - tw - 10)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(8, 12, 18, 180))
-            painter.drawRoundedRect(chip_x, 10, tw, 22, 6, 6)
-            painter.setPen(QColor("#e7eef7"))
-            painter.drawText(chip_x + 9, 26, self.timestamp)
+            painter.drawText(14, 24, self.title)
         if self.recording:
-            rec_w = 58
-            rec_x = self.width() - rec_w - 10
-            rec_y = 38 if stamp_visible else 10
+            rec_x = 18 + title_w
+            if rec_x + 44 < right_limit:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#ff3b4e"))
+                painter.drawRoundedRect(rec_x, 10, 42, 18, 4, 4)
+                painter.setPen(QColor("#ffffff"))
+                painter.drawText(rec_x + 7, 23, "REC")
+        if right:
+            chip_x = max(8, self.width() - right_w - 8)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(8, 12, 18, 180))
-            painter.drawRoundedRect(rec_x, rec_y, rec_w, 20, 6, 6)
-            painter.setBrush(QColor("#ff4d5e"))
-            painter.drawEllipse(rec_x + 7, rec_y + 5, 10, 10)
-            painter.setPen(QColor("#ff8b96"))
-            painter.drawText(rec_x + 22, rec_y + 15, "REC")
+            painter.setBrush(QColor(8, 12, 18, 190))
+            painter.drawRoundedRect(chip_x, 8, right_w, 22, 6, 6)
+            painter.setPen(QColor("#e7eef7"))
+            painter.drawText(chip_x + 8, 24, right)
         if self.motion:
             painter.setPen(QColor("#f0b429"))
             painter.drawText(12, self.height() - 12, "движение")
         if self.selected:
-            painter.setPen(QPen(QColor(34, 211, 238, 70), 6))
+            painter.setPen(QPen(QColor(56, 189, 248, 90), 8))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(self.rect().adjusted(3, 3, -4, -4), 8, 8)
-            painter.setPen(QPen(QColor("#22d3ee"), 2))
-            painter.drawRoundedRect(self.rect().adjusted(2, 2, -3, -3), 8, 8)
+            painter.drawRoundedRect(self.rect().adjusted(4, 4, -5, -5), 10, 10)
+            painter.setPen(QPen(QColor("#38bdf8"), 2))
+            painter.drawRoundedRect(self.rect().adjusted(2, 2, -3, -3), 10, 10)
         else:
             painter.setPen(QPen(QColor("#243244"), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(self.rect().adjusted(1, 1, -2, -2), 8, 8)
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -2, -2), 10, 10)
+
+    def _header_right(self) -> str:
+        host = self.host.strip()
+        if host in ("", "demo"):
+            host = ""
+        stamp = self.timestamp if self.show_timestamp else ""
+        if host and stamp:
+            return f"{host}  {stamp}"
+        return stamp or host
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

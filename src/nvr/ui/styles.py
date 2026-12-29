@@ -37,18 +37,16 @@ QPushButton#TabButton:checked {
 }
 QLabel#ChipOnline {
     color: #3ddc84;
-    background: #102018;
-    border: 1px solid #1f6b45;
-    border-radius: 10px;
-    padding: 3px 10px;
+    background: transparent;
+    border: none;
+    padding: 3px 8px;
     font-weight: 600;
 }
 QLabel#ChipRec {
-    color: #ff6b78;
-    background: #241216;
-    border: 1px solid #7a2430;
-    border-radius: 10px;
-    padding: 3px 10px;
+    color: #ff4d5e;
+    background: transparent;
+    border: none;
+    padding: 3px 8px;
     font-weight: 600;
 }
 QLabel#ClockLabel {
@@ -56,13 +54,16 @@ QLabel#ClockLabel {
     font-family: "Consolas", "DejaVu Sans Mono", monospace;
     font-size: 15px;
     font-weight: 700;
-    padding: 0 8px;
+    padding: 3px 8px;
+    border: 1px solid #155e75;
+    border-radius: 6px;
+    background: #07141c;
 }
 QWidget#SidePanel, QWidget#PtzPanel, QWidget#BottomBar, QWidget#ArchiveSide, QWidget#StatusFooter {
-    background-color: #10141b;
+    background-color: #0b0e13;
 }
 QWidget#SidePanel { border-right: 1px solid #1c2836; }
-QWidget#PtzPanel, QWidget#ArchiveSide { border-left: 1px solid #1c2836; }
+QWidget#PtzPanel { border-left: 1px solid #1c2836; }
 QWidget#BottomBar, QWidget#StatusFooter { border-top: 1px solid #1c2836; }
 QLabel#PanelTitle {
     color: #9eb4c9;
@@ -74,6 +75,9 @@ QTreeWidget {
     border: none;
     outline: none;
     color: #e7eef7;
+}
+QTreeWidget#ArchiveTree {
+    background: transparent;
 }
 QTreeWidget::item { padding: 3px 4px; }
 QTreeWidget::item:selected { background: #163044; }
@@ -124,26 +128,27 @@ QPushButton#ActionButton {
     background: #151c27;
 }
 QPushButton#PrimaryButton {
-    background: #1d4ed8;
-    border: 1px solid #3d8bfd;
+    background: #2563eb;
+    border: 1px solid #60a5fa;
     color: white;
     font-weight: 600;
-    min-height: 32px;
+    min-height: 34px;
+    border-radius: 8px;
 }
-QPushButton#PrimaryButton:hover { background: #2563eb; }
-QWidget#TransportBar {
+QPushButton#PrimaryButton:hover { background: #3b82f6; }
+QWidget#TransportBar, QWidget#TimelinePanel, QWidget#ArchivePanel {
     background: #121821;
-    border: 1px solid #1e3344;
-    border-radius: 18px;
+    border: 1px solid #24364a;
+    border-radius: 12px;
 }
 QPushButton#PlayButton {
     background: #08343c;
-    border: 2px solid #22d3ee;
-    border-radius: 22px;
-    min-width: 44px;
-    max-width: 44px;
-    min-height: 44px;
-    max-height: 44px;
+    border: 2px solid #38bdf8;
+    border-radius: 24px;
+    min-width: 48px;
+    max-width: 48px;
+    min-height: 48px;
+    max-height: 48px;
     padding: 0;
 }
 QPushButton#TransportButton {

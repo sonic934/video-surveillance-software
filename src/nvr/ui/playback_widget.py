@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSlider,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -44,6 +47,9 @@ KIND_COLORS = {
     KIND_MOTION: QColor("#d946ef"),
     KIND_MANUAL: QColor("#f0b429"),
 }
+ROW_COLORS = ("#22d3ee", "#d946ef", "#f59e0b", "#34d399", "#60a5fa", "#fb7185", "#a78bfa", "#f97316")
+CHECK_COLORS = ("#3b82f6", "#22c55e", "#f59e0b", "#38bdf8", "#a855f7", "#f43f5e")
+CHECK_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 def _channel_label(camera: Camera | None, channel_index: int | None) -> str:
@@ -112,21 +118,62 @@ WEEKDAYS_RU = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 class LegendWidget(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumWidth(292)
+        self.items: list[tuple[str, str]] = [
+            ("#22d3ee", "постоянная"),
+            ("#d946ef", "движение"),
+            ("#f0b429", "ручная"),
+        ]
+        self.setMinimumWidth(220)
         self.setFixedHeight(22)
+
+    def set_items(self, items: list[tuple[str, str]]) -> None:
+        self.items = items or self.items
+        width = 8
+        metrics = self.fontMetrics()
+        for _color, label in self.items:
+            width += 22 + metrics.horizontalAdvance(label) + 12
+        self.setMinimumWidth(max(120, width))
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        items = (("#22d3ee", "постоянная"), ("#d946ef", "движение"), ("#f0b429", "ручная"))
         x = 0
-        for color, label in items:
+        for color, label in self.items:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(color))
             painter.drawRoundedRect(x, 7, 18, 8, 4, 4)
             painter.setPen(QColor("#d5e2ef"))
             painter.drawText(x + 24, 16, label)
-            x += 24 + painter.fontMetrics().horizontalAdvance(label) + 16
+            x += 24 + painter.fontMetrics().horizontalAdvance(label) + 12
+
+
+class ColorCheckDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index) -> None:  # noqa: N802
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        # Сначала обычная отрисовка, чтобы текст остался справа от чекбокса.
+        super().paint(painter, option, index)
+        widget = opt.widget
+        style = widget.style() if widget is not None else None
+        if index.column() != 0 or style is None:
+            return
+        if not (opt.features & QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator):
+            return
+        rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, widget)
+        color = QColor(str(index.data(CHECK_ROLE) or "#3b82f6"))
+        state = index.data(Qt.ItemDataRole.CheckStateRole)
+        checked = state == Qt.CheckState.Checked or state == Qt.CheckState.Checked.value
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(color, 1))
+        painter.setBrush(color if checked else QColor("#0b1220"))
+        painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), 3, 3)
+        if checked:
+            painter.setPen(QPen(QColor("#ffffff"), 2))
+            painter.drawLine(rect.left() + 3, rect.center().y(), rect.left() + 6, rect.bottom() - 4)
+            painter.drawLine(rect.left() + 6, rect.bottom() - 4, rect.right() - 3, rect.top() + 3)
+        painter.restore()
 
 
 class RecordingCalendar(QWidget):
@@ -139,8 +186,8 @@ class RecordingCalendar(QWidget):
         self.year = today.year()
         self.month = today.month()
         self.selected = today
-        self.setMinimumHeight(196)
-        self.setFixedHeight(204)
+        self.setMinimumHeight(210)
+        self.setFixedHeight(216)
 
     def set_recorded_days(self, days: set[str]) -> None:
         self.recorded_days = set(days)
@@ -154,9 +201,10 @@ class RecordingCalendar(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#10141b"))
+        painter.fillRect(self.rect(), QColor("#121821"))
         painter.setPen(QColor("#e7eef7"))
-        painter.drawText(28, 18, f"{MONTHS_RU[self.month]} {self.year}")
+        title = f"{MONTHS_RU[self.month]} {self.year}"
+        painter.drawText(self.rect().adjusted(0, 4, 0, 0), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, title)
         painter.setPen(QColor("#22d3ee"))
         painter.drawText(8, 18, "‹")
         painter.drawText(self.width() - 16, 18, "›")
@@ -170,10 +218,15 @@ class RecordingCalendar(QWidget):
             date = start.addDays(index)
             row, col = divmod(index, 7)
             rect_x = int(col * cell_w)
-            rect_y = 48 + row * 24
+            rect_y = 46 + row * 26
+            today = QDate.currentDate()
             if date == self.selected:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#155e75"))
+                painter.setBrush(QColor("#2563eb"))
+                painter.drawRoundedRect(rect_x + 4, rect_y, int(cell_w) - 8, 20, 6, 6)
+            elif date == today:
+                painter.setPen(QPen(QColor("#38bdf8"), 1))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(rect_x + 4, rect_y, int(cell_w) - 8, 20, 6, 6)
             painter.setPen(QColor("#e7eef7") if date.month() == self.month else QColor("#5c6b7c"))
             painter.drawText(rect_x, rect_y, int(cell_w), 16, Qt.AlignmentFlag.AlignCenter, str(date.day()))
@@ -192,7 +245,7 @@ class RecordingCalendar(QWidget):
             return
         cell_w = self.width() / 7
         col = int(event.position().x() / cell_w)
-        row = int((event.position().y() - 48) / 24)
+        row = int((event.position().y() - 46) / 26)
         if row < 0 or row > 5 or col < 0 or col > 6:
             return
         first = QDate(self.year, self.month, 1)
@@ -223,7 +276,7 @@ class TimelineWidget(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.rows: list[tuple[str, list[TimelineSegment]]] = []
+        self.rows: list[tuple[str, list[TimelineSegment], str]] = []
         self.day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         self.playhead = self.day
         self.view_start = 0.0
@@ -232,7 +285,7 @@ class TimelineWidget(QWidget):
         self.setMinimumHeight(150)
         self.setMouseTracking(True)
 
-    def set_rows(self, day: datetime, rows: list[tuple[str, list[TimelineSegment]]]) -> None:
+    def set_rows(self, day: datetime, rows: list[tuple[str, list[TimelineSegment], str]]) -> None:
         self.day = day.replace(hour=0, minute=0, second=0, microsecond=0)
         self.rows = rows
         self.update()
@@ -248,7 +301,7 @@ class TimelineWidget(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#10141b"))
+        painter.fillRect(self.rect(), QColor("#121821"))
         left = 132
         right = self.width() - 12
         width = max(1, right - left)
@@ -279,23 +332,29 @@ class TimelineWidget(QWidget):
             painter.drawLine(end_x, 22, end_x, self.height() - 8)
         painter.setPen(QColor("#c5d4e4"))
         last_right = -100
+        play_h = self._hours(self.playhead)
+        play_x = None
+        if self.view_start <= play_h <= self.view_start + self.view_hours:
+            play_x = left + int(width * (play_h - self.view_start) / self.view_hours)
         for x, label in ticks:
+            if play_x is not None and abs(x - play_x) < 42:
+                continue
             text_w = painter.fontMetrics().horizontalAdvance(label)
             text_x = min(max(4, x - text_w // 2), max(4, self.width() - text_w - 4))
             if text_x < last_right + 10:
                 continue
             painter.drawText(text_x, 16, label)
             last_right = text_x + text_w
-        row_h = 26
-        for index, (name, segments) in enumerate(self.rows):
+        row_h = 28
+        for index, (name, segments, row_color) in enumerate(self.rows):
             y = 28 + index * row_h
             painter.setPen(QColor("#e7eef7"))
-            painter.drawText(10, y + 16, name)
+            painter.drawText(10, y + 18, name)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#3ddc84"))
-            painter.drawEllipse(118, y + 8, 8, 8)
+            painter.drawEllipse(118, y + 9, 8, 8)
             painter.setBrush(QColor("#1a2330"))
-            painter.drawRoundedRect(left, y + 7, width, 10, 4, 4)
+            painter.drawRoundedRect(left, y + 6, width, 16, 8, 8)
             for segment in segments:
                 start_h = self._hours(segment.started_at)
                 end_h = self._hours(segment.ended_at)
@@ -303,13 +362,13 @@ class TimelineWidget(QWidget):
                     continue
                 x1 = left + int(width * (max(start_h, self.view_start) - self.view_start) / self.view_hours)
                 x2 = left + int(width * (min(end_h, self.view_start + self.view_hours) - self.view_start) / self.view_hours)
-                color = KIND_COLORS.get(segment.kind, KIND_COLORS[KIND_CONTINUOUS])
+                color = QColor(row_color or KIND_COLORS.get(segment.kind, KIND_COLORS[KIND_CONTINUOUS]).name())
                 glow = QColor(color)
-                glow.setAlpha(70)
+                glow.setAlpha(90)
                 painter.setBrush(glow)
-                painter.drawRoundedRect(x1 - 1, y + 5, max(5, x2 - x1 + 2), 14, 6, 6)
+                painter.drawRoundedRect(x1 - 2, y + 4, max(10, x2 - x1 + 4), 20, 9, 9)
                 painter.setBrush(color)
-                painter.drawRoundedRect(x1, y + 7, max(3, x2 - x1), 10, 5, 5)
+                painter.drawRoundedRect(x1, y + 6, max(6, x2 - x1), 16, 8, 8)
         play_h = self._hours(self.playhead)
         if self.view_start <= play_h <= self.view_start + self.view_hours:
             x = left + int(width * (play_h - self.view_start) / self.view_hours)
@@ -389,6 +448,7 @@ class PlaybackWidget(QWidget):
         self.playhead = datetime.now()
         self.cells: list[dict] = []
         self.players: list[ArchivePlayer] = []
+        self._recording_keys: set[str] = set()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._build()
@@ -398,7 +458,8 @@ class PlaybackWidget(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         center = QVBoxLayout()
-        center.setContentsMargins(8, 8, 8, 6)
+        center.setContentsMargins(8, 8, 8, 8)
+        center.setSpacing(8)
         self.grid_host = QWidget()
         self.grid = QGridLayout(self.grid_host)
         self.grid.setContentsMargins(0, 0, 0, 0)
@@ -411,11 +472,11 @@ class PlaybackWidget(QWidget):
         transport.setContentsMargins(6, 6, 6, 6)
         transport.setSpacing(4)
         self.speed_box = QComboBox()
-        for label, value in (("½×", 0.5), ("1×", 1.0), ("2×", 2.0), ("4×", 4.0), ("8×", 8.0)):
+        for label, value in (("0.5x", 0.5), ("1x", 1.0), ("2x", 2.0), ("4x", 4.0), ("8x", 8.0)):
             self.speed_box.addItem(label, value)
         self.speed_box.setCurrentIndex(1)
+        self.speed_box.setFixedWidth(68)
         self.speed_box.currentIndexChanged.connect(self._speed_changed)
-        transport.addWidget(self.speed_box)
         self.btn_snapshot = self._icon_button("camera-shot", "Снимок")
         self.btn_export = self._icon_button("export", "Экспорт")
         self.btn_prev = self._icon_button("prev", "Кадр назад")
@@ -423,28 +484,27 @@ class PlaybackWidget(QWidget):
         self.btn_play = QPushButton()
         self.btn_play.setObjectName("PlayButton")
         self.btn_play.setToolTip("Пуск")
-        self.btn_play.setFixedSize(44, 44)
-        set_button_icon(self.btn_play, "play", "#22d3ee", 24)
+        self.btn_play.setFixedSize(48, 48)
+        set_button_icon(self.btn_play, "play", "#38bdf8", 26)
         self.btn_forward = self._icon_button("forward", "Вперёд")
         self.btn_next = self._icon_button("next", "Кадр вперёд")
         self.btn_full = self._icon_button("fullscreen", "На весь экран")
         self.btn_stop = self._icon_button("stop", "Стоп")
-        for btn in (
-            self.btn_snapshot,
-            self.btn_export,
-            self.btn_prev,
-            self.btn_back,
-        ):
+        transport.addWidget(self.speed_box)
+        transport.addWidget(self.btn_snapshot)
+        transport.addWidget(self.btn_export)
+        transport.addStretch(1)
+        for btn in (self.btn_prev, self.btn_back):
             transport.addWidget(btn)
         transport.addWidget(self.btn_play)
         for btn in (self.btn_forward, self.btn_next, self.btn_full, self.btn_stop):
             transport.addWidget(btn)
+        transport.addStretch(1)
         self.sync_box = QCheckBox("Синхронно")
         self.sync_box.setChecked(True)
         self.sync_box.setMinimumWidth(124)
         self.sync_box.toggled.connect(self._sync_changed)
         transport.addWidget(self.sync_box)
-        transport.addStretch(1)
         self.grid_box = QComboBox()
         for size in (1, 4, 9, 16):
             self.grid_box.addItem(f"Сетка {size}", size)
@@ -454,51 +514,79 @@ class PlaybackWidget(QWidget):
         transport.addWidget(self.grid_box)
         center.addWidget(transport_bar)
 
+        timeline_panel = QWidget()
+        timeline_panel.setObjectName("TimelinePanel")
+        timeline_layout = QVBoxLayout(timeline_panel)
+        timeline_layout.setContentsMargins(8, 6, 8, 6)
+        timeline_layout.setSpacing(4)
         self.timeline = TimelineWidget()
         self.timeline.seekRequested.connect(self.seek)
-        center.addWidget(self.timeline)
+        timeline_layout.addWidget(self.timeline)
         zoom_row = QHBoxLayout()
         zoom_row.setSpacing(10)
-        zoom_label = QLabel("Масштаб")
-        zoom_label.setMinimumWidth(72)
-        zoom_row.addWidget(zoom_label)
+        self.sync_box_bottom = QCheckBox("Синхронно")
+        self.sync_box_bottom.setChecked(True)
+        self.sync_box_bottom.toggled.connect(self._sync_changed)
+        zoom_row.addWidget(self.sync_box_bottom)
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(1, 100)
         self.zoom.setValue(1)
         self.zoom.valueChanged.connect(self._zoom_changed)
         zoom_row.addWidget(self.zoom, 1)
-        zoom_row.addWidget(LegendWidget())
-        center.addLayout(zoom_row)
+        self.legend = LegendWidget()
+        zoom_row.addWidget(self.legend)
+        self.timeline_clock = QLabel("00:00:00")
+        self.timeline_clock.setObjectName("ClockLabel")
+        zoom_row.addWidget(self.timeline_clock)
+        timeline_layout.addLayout(zoom_row)
+        center.addWidget(timeline_panel)
         root.addLayout(center, 1)
 
         side = QWidget()
         side.setObjectName("ArchiveSide")
-        side.setFixedWidth(300)
+        side.setFixedWidth(304)
         side_layout = QVBoxLayout(side)
-        side_layout.setContentsMargins(10, 10, 10, 10)
+        side_layout.setContentsMargins(8, 8, 8, 8)
+        side_layout.setSpacing(8)
+
+        tree_panel = QWidget()
+        tree_panel.setObjectName("ArchivePanel")
+        tree_layout = QVBoxLayout(tree_panel)
+        tree_layout.setContentsMargins(8, 8, 8, 8)
         title = QLabel("Камеры и каналы")
         title.setObjectName("PanelTitle")
-        side_layout.addWidget(title)
+        tree_layout.addWidget(title)
         self.tree = QTreeWidget()
+        self.tree.setObjectName("ArchiveTree")
         self.tree.setHeaderHidden(True)
         self.tree.setColumnCount(2)
-        self.tree.setColumnWidth(0, 236)
-        self.tree.setColumnWidth(1, 28)
-        self.tree.setMinimumHeight(196)
+        self.tree.setColumnWidth(0, 210)
+        self.tree.setColumnWidth(1, 24)
+        self.tree.setMinimumHeight(150)
         self.tree.setUniformRowHeights(True)
         self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, self.tree.header().ResizeMode.Fixed)
+        self.tree.setItemDelegate(ColorCheckDelegate(self.tree))
         self.tree.itemChanged.connect(self._tree_changed)
         self._online_ids: set[str] = set()
-        side_layout.addWidget(self.tree, 1)
-        side_layout.addWidget(QLabel("Тип записи"))
+        tree_layout.addWidget(self.tree, 1)
+        side_layout.addWidget(tree_panel, 1)
+
+        filter_panel = QWidget()
+        filter_panel.setObjectName("ArchivePanel")
+        filter_layout = QVBoxLayout(filter_panel)
+        filter_layout.setContentsMargins(8, 8, 8, 8)
+        filter_layout.setSpacing(6)
+        kind_row = QHBoxLayout()
+        kind_row.addWidget(QLabel("Тип записи"))
         self.kind_box = QComboBox()
         for key in (KIND_ALL, KIND_CONTINUOUS, KIND_MOTION, KIND_MANUAL):
             self.kind_box.addItem(KIND_LABELS[key], key)
-        side_layout.addWidget(self.kind_box)
+        kind_row.addWidget(self.kind_box, 1)
+        filter_layout.addLayout(kind_row)
         range_row = QHBoxLayout()
         range_row.setSpacing(6)
         start_col = QVBoxLayout()
@@ -513,19 +601,25 @@ class PlaybackWidget(QWidget):
         end_col.addWidget(self.end_edit)
         range_row.addLayout(start_col, 1)
         range_row.addLayout(end_col, 1)
-        side_layout.addLayout(range_row)
+        filter_layout.addLayout(range_row)
         for edit in (self.start_edit, self.end_edit):
             edit.setDisplayFormat("dd.MM.yyyy HH:mm")
             edit.setCalendarPopup(True)
-            edit.setMinimumWidth(132)
+            edit.setMinimumWidth(118)
         self.btn_search = QPushButton("Найти записи")
         self.btn_search.setObjectName("PrimaryButton")
         self.btn_search.clicked.connect(self.search)
-        side_layout.addWidget(self.btn_search)
+        filter_layout.addWidget(self.btn_search)
+        side_layout.addWidget(filter_panel)
+
+        calendar_panel = QWidget()
+        calendar_panel.setObjectName("ArchivePanel")
+        calendar_layout = QVBoxLayout(calendar_panel)
+        calendar_layout.setContentsMargins(6, 6, 6, 6)
         self.calendar = RecordingCalendar()
         self.calendar.clicked.connect(self._calendar_picked)
-        side_layout.addWidget(self.calendar)
-        side.setFixedWidth(312)
+        calendar_layout.addWidget(self.calendar)
+        side_layout.addWidget(calendar_panel)
         root.addWidget(side)
 
         self.btn_play.clicked.connect(self.toggle_play)
@@ -550,6 +644,14 @@ class PlaybackWidget(QWidget):
     def set_online(self, camera_ids: set[str]) -> None:
         self._online_ids = set(camera_ids)
         self._fill_tree()
+
+    def set_recording(self, channel_keys: set[str]) -> None:
+        self._recording_keys = set(channel_keys)
+        for cell in self.cells:
+            tile = cell.get("tile")
+            if tile is not None:
+                tile.recording = cell["channel"].key in self._recording_keys
+                tile.update()
 
     def set_context(self, cameras: list[Camera], storage: str) -> None:
         self.cameras = cameras
@@ -590,8 +692,16 @@ class PlaybackWidget(QWidget):
             self.cells.append({"camera": camera, "channel": channel, "segments": segments, "player": player})
             self.players.append(player)
         self._rebuild_grid()
-        rows = [(cell["channel"].name, cell["segments"]) for cell in self.cells]
+        rows = [
+            (cell["channel"].name, cell["segments"], ROW_COLORS[index % len(ROW_COLORS)])
+            for index, cell in enumerate(self.cells)
+        ]
         self.timeline.set_rows(day, rows)
+        self.legend.set_items([(color, "") for _name, _segments, color in rows] or [
+            ("#22d3ee", ""),
+            ("#d946ef", ""),
+            ("#f0b429", ""),
+        ])
         first = None
         for cell in self.cells:
             if cell["segments"]:
@@ -604,6 +714,7 @@ class PlaybackWidget(QWidget):
 
     def seek(self, moment: datetime) -> None:
         self.playhead = moment
+        self.timeline_clock.setText(moment.strftime("%H:%M:%S"))
         targets = self.cells if self.sync else self.cells[self.selected_index : self.selected_index + 1]
         for cell in targets:
             player: ArchivePlayer = cell["player"]
@@ -690,6 +801,7 @@ class PlaybackWidget(QWidget):
             if self.sync or cell is targets[0]:
                 self.playhead = cell["player"].position
         self.timeline.set_playhead(self.playhead)
+        self.timeline_clock.setText(self.playhead.strftime("%H:%M:%S"))
 
     def _interval_ms(self) -> int:
         fps = 15.0
@@ -718,7 +830,9 @@ class PlaybackWidget(QWidget):
                 cell = visible[index]
                 tile = VideoWidget(cell["channel"].key)
                 tile.title = cell["channel"].name
+                tile.host = cell["camera"].host
                 tile.show_timestamp = True
+                tile.recording = cell["channel"].key in self._recording_keys
                 tile.selected = self.cells.index(cell) == self.selected_index
                 tile.clicked.connect(self._select_cell)
                 frame = cell["player"].last_frame
@@ -753,11 +867,13 @@ class PlaybackWidget(QWidget):
     def _fill_tree(self) -> None:
         self.tree.blockSignals(True)
         self.tree.clear()
-        for camera in self.cameras:
+        for index, camera in enumerate(self.cameras):
+            color = CHECK_COLORS[index % len(CHECK_COLORS)]
             parent = QTreeWidgetItem([camera.name, ""])
             parent.setFlags(parent.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             parent.setCheckState(0, Qt.CheckState.Checked)
             parent.setData(0, Qt.ItemDataRole.UserRole, camera.id)
+            parent.setData(0, CHECK_ROLE, color)
             parent.setIcon(1, _status_icon(camera.id in self._online_ids))
             self.tree.addTopLevelItem(parent)
             parent.setExpanded(True)
@@ -766,6 +882,7 @@ class PlaybackWidget(QWidget):
                 child.setFlags(child.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 child.setCheckState(0, Qt.CheckState.Checked)
                 child.setData(0, Qt.ItemDataRole.UserRole, channel.key)
+                child.setData(0, CHECK_ROLE, color)
                 child.setIcon(1, _status_icon(camera.id in self._online_ids))
                 parent.addChild(child)
         self.tree.blockSignals(False)
@@ -813,6 +930,11 @@ class PlaybackWidget(QWidget):
 
     def _sync_changed(self, checked: bool) -> None:
         self.sync = bool(checked)
+        for box in (self.sync_box, self.sync_box_bottom):
+            if box.isChecked() != self.sync:
+                box.blockSignals(True)
+                box.setChecked(self.sync)
+                box.blockSignals(False)
 
     def _zoom_changed(self, value: int) -> None:
         hours = 24.0 * (1.0 - (value - 1) / 110.0)

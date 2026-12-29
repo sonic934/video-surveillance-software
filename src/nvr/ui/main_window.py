@@ -348,6 +348,15 @@ class MainWindow(QMainWindow):
             self.playback.set_context(self.settings.cameras, self.settings.recording.storage_path)
             online = {camera.id for camera in self.settings.cameras if (stream := self.streams.get(camera.id)) and stream.status == "live"}
             self.playback.set_online(online)
+            recording_keys: set[str] = set()
+            for camera in self.settings.cameras:
+                for channel in camera.channels():
+                    recording = self.recorder.channel_is_recording(camera.id, channel.index)
+                    if self.demo and channel_record_mode(camera, channel.index, self.settings.recording.mode) == "continuous":
+                        recording = True
+                    if recording:
+                        recording_keys.add(channel.key)
+            self.playback.set_recording(recording_keys)
         if index == 2:
             self.devices.set_cameras(self.settings.cameras)
         if index == 3:
@@ -481,6 +490,7 @@ class MainWindow(QMainWindow):
                 or tile.show_timestamp != self.settings.show_tile_timestamp
             )
             tile.title = channel.name
+            tile.host = camera.host
             tile.recording = recording
             tile.motion = motion
             tile.status = ""
