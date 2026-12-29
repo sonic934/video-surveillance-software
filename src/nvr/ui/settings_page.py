@@ -144,6 +144,47 @@ class SettingsPage(QWidget):
         )
         layout.addWidget(smart_box)
 
+        notify_box = QGroupBox("Тревожные уведомления")
+        notify_form = QFormLayout(notify_box)
+        self.tg_enabled = QCheckBox("Telegram")
+        self.tg_token = QLineEdit()
+        self.tg_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tg_chat = QLineEdit()
+        self.vk_enabled = QCheckBox("VK")
+        self.vk_token = QLineEdit()
+        self.vk_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.vk_peer = QLineEdit()
+        self.notify_person = QCheckBox("Люди")
+        self.notify_vehicle = QCheckBox("Транспорт")
+        self.notify_motion = QCheckBox("Любое движение")
+        self.notify_cooldown = QSpinBox()
+        self.notify_cooldown.setRange(5, 3600)
+        self.notify_cooldown.setSuffix(" с")
+        self.btn_tg_test = QPushButton("Проверить Telegram")
+        self.btn_vk_test = QPushButton("Проверить VK")
+        self.btn_tg_test.clicked.connect(self._test_telegram)
+        self.btn_vk_test.clicked.connect(self._test_vk)
+        notify_form.addRow(self.tg_enabled)
+        notify_form.addRow("Токен бота", self.tg_token)
+        notify_form.addRow("Chat id", self.tg_chat)
+        notify_form.addRow(self.btn_tg_test)
+        notify_form.addRow(self.vk_enabled)
+        notify_form.addRow("Токен сообщества", self.vk_token)
+        notify_form.addRow("Peer id", self.vk_peer)
+        notify_form.addRow(self.btn_vk_test)
+        notify_form.addRow(self.notify_person)
+        notify_form.addRow(self.notify_vehicle)
+        notify_form.addRow(self.notify_motion)
+        notify_form.addRow("Пауза между тревогами", self.notify_cooldown)
+        notify_form.addRow(
+            _hint(
+                "Токены шифруются так же, как пароли камер. "
+                "Для Telegram создайте бота у @BotFather и напишите ему любое сообщение, затем укажите chat id. "
+                "Для VK нужен ключ сообщества с правом сообщений и peer id получателя."
+            )
+        )
+        layout.addWidget(notify_box)
+
         self.snapshots = QLineEdit()
         snap_browse = QPushButton("Обзор…")
         snap_browse.clicked.connect(self._browse_snap)
@@ -267,6 +308,17 @@ class SettingsPage(QWidget):
         self.detect_person.setChecked(rec.detect_person)
         self.detect_vehicle.setChecked(rec.detect_vehicle)
         self.detect_confidence.setValue(float(rec.detect_confidence))
+        notify = settings.notify or {}
+        self.tg_enabled.setChecked(bool(notify.get("telegram_enabled")))
+        self.tg_token.setText(str(notify.get("telegram_token") or ""))
+        self.tg_chat.setText(str(notify.get("telegram_chat_id") or ""))
+        self.vk_enabled.setChecked(bool(notify.get("vk_enabled")))
+        self.vk_token.setText(str(notify.get("vk_token") or ""))
+        self.vk_peer.setText(str(notify.get("vk_peer_id") or ""))
+        self.notify_person.setChecked(bool(notify.get("notify_person", True)))
+        self.notify_vehicle.setChecked(bool(notify.get("notify_vehicle", True)))
+        self.notify_motion.setChecked(bool(notify.get("notify_motion", False)))
+        self.notify_cooldown.setValue(int(notify.get("cooldown_seconds") or 60))
         self.snapshots.setText(settings.snapshot_path)
         self.auto_connect.setChecked(settings.auto_connect)
         self.autostart.setChecked(settings.autostart)
@@ -288,6 +340,19 @@ class SettingsPage(QWidget):
         settings.recording.detect_person = self.detect_person.isChecked()
         settings.recording.detect_vehicle = self.detect_vehicle.isChecked()
         settings.recording.detect_confidence = float(self.detect_confidence.value())
+        settings.notify = {
+            "telegram_enabled": self.tg_enabled.isChecked(),
+            "telegram_token": self.tg_token.text().strip(),
+            "telegram_chat_id": self.tg_chat.text().strip(),
+            "vk_enabled": self.vk_enabled.isChecked(),
+            "vk_token": self.vk_token.text().strip(),
+            "vk_peer_id": self.vk_peer.text().strip(),
+            "notify_person": self.notify_person.isChecked(),
+            "notify_vehicle": self.notify_vehicle.isChecked(),
+            "notify_motion": self.notify_motion.isChecked(),
+            "cooldown_seconds": int(self.notify_cooldown.value()),
+            "camera_ids": list((settings.notify or {}).get("camera_ids") or []),
+        }
         settings.snapshot_path = self.snapshots.text().strip()
         settings.auto_connect = self.auto_connect.isChecked()
         settings.autostart = self.autostart.isChecked()
@@ -305,6 +370,26 @@ class SettingsPage(QWidget):
         path = QFileDialog.getExistingDirectory(self, "Папка архива", self.storage.text())
         if path:
             self.storage.setText(path)
+
+    def _test_telegram(self) -> None:
+        from nvr.notify import send_telegram
+
+        try:
+            send_telegram(self.tg_token.text().strip(), self.tg_chat.text().strip(), "Проверка уведомлений OnvifNvr")
+        except Exception as exc:
+            QMessageBox.warning(self, "Telegram", str(exc))
+            return
+        QMessageBox.information(self, "Telegram", "Тестовое сообщение отправлено.")
+
+    def _test_vk(self) -> None:
+        from nvr.notify import send_vk
+
+        try:
+            send_vk(self.vk_token.text().strip(), self.vk_peer.text().strip(), "Проверка уведомлений OnvifNvr")
+        except Exception as exc:
+            QMessageBox.warning(self, "VK", str(exc))
+            return
+        QMessageBox.information(self, "VK", "Тестовое сообщение отправлено.")
 
     def _browse_snap(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Папка снимков", self.snapshots.text())

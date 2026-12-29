@@ -65,6 +65,7 @@ from nvr.ui.discovery_dialog import DiscoveryDialog
 from nvr.ui.live_grid import LiveGrid
 from nvr.ui.playback_widget import PlaybackWidget
 from nvr.ui.ptz_panel import PtzPanel
+from nvr.notify import NotifySettings
 from nvr.ui.login_dialog import LoginDialog
 from nvr.ui.settings_page import SettingsPage
 from nvr.ui.tray import TrayController, app_icon
@@ -249,6 +250,7 @@ class MainWindow(QMainWindow):
             return
         self._runtime_started = True
         self.recorder.start()
+        self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
         self.presenter.start()
         apply_process_priority(self.settings.raise_process_priority)
         if self.settings.auto_connect or self.demo:
@@ -902,6 +904,7 @@ class MainWindow(QMainWindow):
         if not self._require(PERM_SETTINGS):
             return
         self.settings_page.apply_to(self.settings)
+        self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
         self.recorder.force_stop = self.settings.recording.mode == "off"
         if self.settings.recording.mode != "off":
             self._record_mode_before_stop = self.settings.recording.mode
