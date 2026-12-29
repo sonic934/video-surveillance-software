@@ -12,12 +12,17 @@ from pathlib import Path
 
 from nvr.archive.catalog import camera_dir
 from nvr.archive.kinds import kind_for_mode, write_kind
+from nvr.detect.objects import ObjectDetector
+from nvr.events import append_event, make_event
 from nvr.models import (
     RECORD_CHANNELS,
     Camera,
     CropRect,
     RecordingSettings,
     VirtualChannel,
+    channel_detect_classes,
+    channel_detect_enabled,
+    channel_detect_zones,
     channel_record_mode,
     channel_record_stream,
     record_stream_url,
@@ -125,6 +130,8 @@ class RecordJob:
         self.detectors: dict[str, MotionDetector] = {}
         self.encoder = "libx264"
         self.encode_ffmpeg = ""
+        self.objects: ObjectDetector | None = None
+        self._detect_at: dict[str, float] = {}
         self._ensure_detectors()
 
     def _ensure_detectors(self) -> None:
@@ -385,20 +392,63 @@ class RecordJob:
                 pass
 
     def on_frame(self, frame) -> list[str]:
-        """Детекция движения по области этого задания записи."""
+        """Детекция движения и, если включено, людей и транспорта."""
         fired: list[str] = []
         self._ensure_detectors()
-        if self.mode not in ("motion", "both"):
-            return fired
+        motion_keys: list[str] = []
         for channel in self._motion_channels():
             detector = self.detectors[channel.key]
             if detector.update(frame, channel.crop):
-                fired.append(channel.key)
-        if fired:
+                motion_keys.append(channel.key)
+        smart = bool(self.settings.smart_detect and self.objects is not None and self.objects.available)
+        object_keys: list[str] = []
+        if smart and motion_keys:
+            object_keys = self._detect_objects(frame, motion_keys)
+        trigger = object_keys if smart else motion_keys
+        if self.mode in ("motion", "both") and trigger:
             self.motion_until = time.time() + max(3, int(self.settings.motion_post_seconds))
             if self.mode == "motion":
                 self.start()
+        fired.extend(trigger if smart else motion_keys)
+        if not smart:
+            for key in motion_keys:
+                channel = next((item for item in self._motion_channels() if item.key == key), None)
+                if channel is not None:
+                    append_event(make_event(self.camera.id, channel.key, channel.name, "motion"))
         return fired
+
+    def _detect_objects(self, frame, motion_keys: list[str]) -> list[str]:
+        found: list[str] = []
+        now = time.time()
+        for channel in self._motion_channels():
+            if channel.key not in motion_keys:
+                continue
+            if not channel_detect_enabled(self.camera, channel.index):
+                continue
+            last = self._detect_at.get(channel.key, 0.0)
+            if now - last < 0.8:
+                if now < self.motion_until:
+                    found.append(channel.key)
+                continue
+            self._detect_at[channel.key] = now
+            classes = channel_detect_classes(self.camera, channel.index, self.settings)
+            if not classes:
+                continue
+            detections = self.objects.detect(
+                frame,
+                channel.crop,
+                confidence=float(self.settings.detect_confidence),
+                classes=classes,
+                zones=channel_detect_zones(self.camera, channel.index),
+            )
+            if not detections:
+                continue
+            best = max(detections, key=lambda item: item.confidence)
+            append_event(
+                make_event(self.camera.id, channel.key, channel.name, best.kind, best.confidence)
+            )
+            found.append(channel.key)
+        return found
 
 
 class RecorderService:
@@ -412,6 +462,7 @@ class RecorderService:
         self.force_stop = False
         self._stopping_procs: list[tuple[float, subprocess.Popen]] = []
         self._wake = threading.Event()
+        self.objects = ObjectDetector()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -512,6 +563,7 @@ class RecorderService:
         with self._jobs_lock:
             jobs = [job for job in self.jobs.values() if job.target.camera_id == camera_id]
         for job in jobs:
+            job.objects = self.objects
             for key in job.on_frame(frame):
                 if key not in fired:
                     fired.append(key)

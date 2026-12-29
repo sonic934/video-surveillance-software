@@ -15,12 +15,17 @@ datas = [
     (str(root / "src" / "nvr" / "ui" / "icons"), "nvr/ui/icons"),
     (str(root / "resources" / "onvifnvr.ico"), "."),
 ]
+_model = root / "resources" / "models" / "yolov8n.onnx"
+if _model.is_file():
+    datas.append((str(_model), "models"))
 binaries = []
 hiddenimports = [
     "nvr",
     "nvr.app",
     "nvr.ui.main_window",
     "nvr.update",
+    "nvr.detect.objects",
+    "nvr.events",
     "cv2",
     "av",
     "av.codec.hwaccel",

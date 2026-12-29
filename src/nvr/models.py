@@ -147,6 +147,10 @@ class Camera:
     record_layout: str = RECORD_WHOLE  # whole | channels
     channel_record_modes: list[str] = field(default_factory=list)
     channel_record_streams: list[str] = field(default_factory=list)
+    channel_detect_enabled: list[bool] = field(default_factory=list)
+    channel_detect_person: list[bool] = field(default_factory=list)
+    channel_detect_vehicle: list[bool] = field(default_factory=list)
+    channel_detect_zones: list[list[CropRect]] = field(default_factory=list)
 
     def records_per_channel(self) -> bool:
         return self.split_mode != SPLIT_NONE and self.record_layout == RECORD_CHANNELS
@@ -154,6 +158,10 @@ class Camera:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["custom_crops"] = [c.to_dict() if isinstance(c, CropRect) else c for c in self.custom_crops]
+        zones = []
+        for group in self.channel_detect_zones:
+            zones.append([z.to_dict() if isinstance(z, CropRect) else z for z in group])
+        data["channel_detect_zones"] = zones
         return data
 
     @classmethod
@@ -166,6 +174,10 @@ class Camera:
         streams = list(filtered.pop("channel_streams", []) or [])
         record_modes = list(filtered.pop("channel_record_modes", []) or [])
         record_streams = list(filtered.pop("channel_record_streams", []) or [])
+        detect_enabled = list(filtered.pop("channel_detect_enabled", []) or [])
+        detect_person = list(filtered.pop("channel_detect_person", []) or [])
+        detect_vehicle = list(filtered.pop("channel_detect_vehicle", []) or [])
+        detect_zones_raw = list(filtered.pop("channel_detect_zones", []) or [])
         layout_missing = "record_layout" not in data
         try:
             camera = cls(**filtered)
@@ -185,6 +197,14 @@ class Camera:
         camera.channel_record_streams = [
             str(item) if str(item) in RECORD_STREAMS else STREAM_MAIN for item in record_streams
         ]
+        camera.channel_detect_enabled = [bool(item) for item in detect_enabled]
+        camera.channel_detect_person = [bool(item) for item in detect_person]
+        camera.channel_detect_vehicle = [bool(item) for item in detect_vehicle]
+        zones: list[list[CropRect]] = []
+        for group in detect_zones_raw:
+            items = group if isinstance(group, list) else []
+            zones.append([CropRect.from_dict(item) if isinstance(item, dict) else item for item in items])
+        camera.channel_detect_zones = zones
         if camera.split_mode not in SPLIT_MODES:
             camera.split_mode = SPLIT_NONE
         if camera.record_layout not in RECORD_LAYOUTS:
@@ -264,6 +284,33 @@ def channel_record_mode(camera: Camera, index: int, global_mode: str) -> str:
     return parent
 
 
+def channel_detect_enabled(camera: Camera, index: int) -> bool:
+    flags = camera.channel_detect_enabled or []
+    if 0 <= index < len(flags):
+        return bool(flags[index])
+    return True
+
+
+def channel_detect_classes(camera: Camera, index: int, settings: RecordingSettings) -> set[str]:
+    classes: set[str] = set()
+    person_flags = camera.channel_detect_person or []
+    vehicle_flags = camera.channel_detect_vehicle or []
+    person = bool(person_flags[index]) if 0 <= index < len(person_flags) else settings.detect_person
+    vehicle = bool(vehicle_flags[index]) if 0 <= index < len(vehicle_flags) else settings.detect_vehicle
+    if person:
+        classes.add("person")
+    if vehicle:
+        classes.add("vehicle")
+    return classes
+
+
+def channel_detect_zones(camera: Camera, index: int) -> list[CropRect]:
+    groups = camera.channel_detect_zones or []
+    if 0 <= index < len(groups):
+        return list(groups[index] or [])
+    return []
+
+
 def channel_record_stream(camera: Camera, index: int) -> str:
     streams = camera.channel_record_streams or []
     if 0 <= index < len(streams) and streams[index] in RECORD_STREAMS:
@@ -289,6 +336,10 @@ class RecordingSettings:
     motion_min_area: float = 0.012
     motion_post_seconds: int = 20
     container: str = "mkv"  # mkv | mp4
+    smart_detect: bool = True
+    detect_confidence: float = 0.45
+    detect_person: bool = True
+    detect_vehicle: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -329,6 +380,10 @@ class RecordingSettings:
             settings.motion_post_seconds = max(3, int(settings.motion_post_seconds or 20))
         except (TypeError, ValueError):
             settings.motion_post_seconds = 20
+        try:
+            settings.detect_confidence = min(0.95, max(0.1, float(settings.detect_confidence or 0.45)))
+        except (TypeError, ValueError):
+            settings.detect_confidence = 0.45
         if settings.container not in ("mkv", "mp4"):
             settings.container = "mkv"
         if settings.mode not in ("off", "continuous", "motion", "both"):

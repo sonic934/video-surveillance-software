@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -126,6 +127,14 @@ class CameraDialog(QDialog):
         self.channel_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.channel_records.setMinimumHeight(110)
         layout.addWidget(self.channel_records)
+        self.channel_detect = QTableWidget(0, 8)
+        self.channel_detect.setHorizontalHeaderLabels(
+            ["Канал", "Детекция", "Люди", "Транспорт", "X", "Y", "Ширина", "Высота"]
+        )
+        self.channel_detect.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.channel_detect.setMinimumHeight(110)
+        layout.addWidget(QLabel("Умная детекция по каналам. Зона задаётся долями кадра канала от 0 до 1."))
+        layout.addWidget(self.channel_detect)
         self.split.currentIndexChanged.connect(self._toggle_crops)
         self.record_layout.currentIndexChanged.connect(self._toggle_channel_records)
         self._toggle_crops()
@@ -191,6 +200,7 @@ class CameraDialog(QDialog):
             current_stream = streams[channel.index] if channel.index < len(streams) else STREAM_MAIN
             stream.setCurrentIndex(max(0, stream.findData(current_stream)))
             self.channel_records.setCellWidget(row, 2, stream)
+        self._reload_channel_detect(channels)
 
     def _load_crops(self) -> None:
         crops = self.camera.custom_crops or []
@@ -248,7 +258,63 @@ class CameraDialog(QDialog):
             camera.channel_names = names
             camera.channel_record_modes = modes
             camera.channel_record_streams = streams
+        self._store_channel_detect(camera)
         return camera
+
+    def _reload_channel_detect(self, channels) -> None:
+        self.channel_detect.setRowCount(0)
+        enabled = list(self.camera.channel_detect_enabled)
+        people = list(self.camera.channel_detect_person)
+        vehicles = list(self.camera.channel_detect_vehicle)
+        zones = list(self.camera.channel_detect_zones)
+        rows = channels or self.camera.channels()
+        for channel in rows:
+            row = self.channel_detect.rowCount()
+            self.channel_detect.insertRow(row)
+            self.channel_detect.setItem(row, 0, QTableWidgetItem(channel.name))
+            for col, flags, default in (
+                (1, enabled, True),
+                (2, people, True),
+                (3, vehicles, True),
+            ):
+                box = QCheckBox()
+                box.setChecked(bool(flags[channel.index]) if channel.index < len(flags) else default)
+                self.channel_detect.setCellWidget(row, col, box)
+            zone = zones[channel.index][0] if channel.index < len(zones) and zones[channel.index] else CropRect()
+            for col, value in enumerate((zone.x, zone.y, zone.w, zone.h), start=4):
+                self.channel_detect.setItem(row, col, QTableWidgetItem(f"{value:.3f}"))
+
+    def _store_channel_detect(self, camera: Camera) -> None:
+        enabled: list[bool] = []
+        people: list[bool] = []
+        vehicles: list[bool] = []
+        zones: list[list[CropRect]] = []
+        for row in range(self.channel_detect.rowCount()):
+            enabled.append(self._checked(row, 1))
+            people.append(self._checked(row, 2))
+            vehicles.append(self._checked(row, 3))
+            try:
+                zone = CropRect(
+                    x=float(self._cell(row, 4) or 0),
+                    y=float(self._cell(row, 5) or 0),
+                    w=float(self._cell(row, 6) or 1),
+                    h=float(self._cell(row, 7) or 1),
+                ).clamp()
+            except ValueError:
+                zone = CropRect()
+            zones.append([zone])
+        camera.channel_detect_enabled = enabled
+        camera.channel_detect_person = people
+        camera.channel_detect_vehicle = vehicles
+        camera.channel_detect_zones = zones
+
+    def _checked(self, row: int, col: int) -> bool:
+        widget = self.channel_detect.cellWidget(row, col)
+        return bool(widget.isChecked()) if isinstance(widget, QCheckBox) else True
+
+    def _cell(self, row: int, col: int) -> str:
+        item = self.channel_detect.item(row, col)
+        return item.text().strip() if item else ""
 
     def _read_crops(self) -> list[CropRect]:
         crops: list[CropRect] = []
