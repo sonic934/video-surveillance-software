@@ -20,10 +20,12 @@ def test_password_roundtrip(tmp_path, monkeypatch):
 
 def test_user_data_stays_out_of_bundle_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     from nvr.paths import app_data_dir, default_storage_dir, log_file
 
     data = app_data_dir()
-    assert data == tmp_path / "cfg" / "onvif-nvr"
+    assert data.name in {"onvif-nvr", "OnvifNvr"}
+    assert tmp_path in data.parents
     assert log_file().parent == data
     assert default_storage_dir().name in {"onvif-nvr", "OnvifNvr"}
     bundle = tmp_path / "mei-extract"
