@@ -80,7 +80,7 @@ class VideoWidget(QWidget):
             if pixmap.width() != body.width() or pixmap.height() != body.height():
                 pixmap = pixmap.scaled(
                     body.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                     Qt.TransformationMode.FastTransformation,
                 )
             x = body.x() + (body.width() - pixmap.width()) // 2
@@ -103,12 +103,13 @@ class VideoWidget(QWidget):
             painter.drawText(18, 26, self.title)
         stamp_visible = bool(self.show_timestamp and self.timestamp)
         if stamp_visible:
-            tw = painter.fontMetrics().horizontalAdvance(self.timestamp) + 16
+            tw = painter.fontMetrics().horizontalAdvance(self.timestamp) + 18
+            chip_x = max(8, self.width() - tw - 10)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(8, 12, 18, 180))
-            painter.drawRoundedRect(self.width() - tw - 10, 10, tw, 22, 6, 6)
+            painter.drawRoundedRect(chip_x, 10, tw, 22, 6, 6)
             painter.setPen(QColor("#e7eef7"))
-            painter.drawText(self.width() - tw - 2, 26, self.timestamp)
+            painter.drawText(chip_x + 9, 26, self.timestamp)
         if self.recording:
             rec_w = 58
             rec_x = self.width() - rec_w - 10

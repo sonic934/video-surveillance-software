@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSlider,
     QTreeWidget,
     QTreeWidgetItem,
@@ -140,8 +139,8 @@ class RecordingCalendar(QWidget):
         self.year = today.year()
         self.month = today.month()
         self.selected = today
-        self.setMinimumHeight(220)
-        self.setFixedHeight(228)
+        self.setMinimumHeight(196)
+        self.setFixedHeight(204)
 
     def set_recorded_days(self, days: set[str]) -> None:
         self.recorded_days = set(days)
@@ -171,17 +170,17 @@ class RecordingCalendar(QWidget):
             date = start.addDays(index)
             row, col = divmod(index, 7)
             rect_x = int(col * cell_w)
-            rect_y = 50 + row * 26
+            rect_y = 48 + row * 24
             if date == self.selected:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor("#155e75"))
-                painter.drawRoundedRect(rect_x + 4, rect_y, int(cell_w) - 8, 22, 6, 6)
+                painter.drawRoundedRect(rect_x + 4, rect_y, int(cell_w) - 8, 20, 6, 6)
             painter.setPen(QColor("#e7eef7") if date.month() == self.month else QColor("#5c6b7c"))
-            painter.drawText(rect_x, rect_y, int(cell_w), 18, Qt.AlignmentFlag.AlignCenter, str(date.day()))
+            painter.drawText(rect_x, rect_y, int(cell_w), 16, Qt.AlignmentFlag.AlignCenter, str(date.day()))
             if date.toString("yyyy-MM-dd") in self.recorded_days:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor("#3ddc84"))
-                painter.drawEllipse(rect_x + int(cell_w / 2) - 2, rect_y + 18, 4, 4)
+                painter.drawEllipse(rect_x + int(cell_w / 2) - 2, rect_y + 16, 4, 4)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.position().y() < 24:
@@ -192,7 +191,7 @@ class RecordingCalendar(QWidget):
             return
         cell_w = self.width() / 7
         col = int(event.position().x() / cell_w)
-        row = int((event.position().y() - 50) / 26)
+        row = int((event.position().y() - 48) / 24)
         if row < 0 or row > 5 or col < 0 or col > 6:
             return
         first = QDate(self.year, self.month, 1)
@@ -459,6 +458,8 @@ class PlaybackWidget(QWidget):
         self.tree.setHeaderHidden(True)
         self.tree.setColumnCount(2)
         self.tree.setColumnWidth(0, 210)
+        self.tree.setMinimumHeight(196)
+        self.tree.setUniformRowHeights(True)
         self.tree.itemChanged.connect(self._tree_changed)
         self._online_ids: set[str] = set()
         side_layout.addWidget(self.tree, 1)
@@ -467,15 +468,25 @@ class PlaybackWidget(QWidget):
         for key in (KIND_ALL, KIND_CONTINUOUS, KIND_MOTION, KIND_MANUAL):
             self.kind_box.addItem(KIND_LABELS[key], key)
         side_layout.addWidget(self.kind_box)
-        side_layout.addWidget(QLabel("Начало"))
+        range_row = QHBoxLayout()
+        range_row.setSpacing(6)
+        start_col = QVBoxLayout()
+        start_col.setSpacing(2)
+        start_col.addWidget(QLabel("Начало"))
         self.start_edit = QDateTimeEdit()
-        side_layout.addWidget(self.start_edit)
-        side_layout.addWidget(QLabel("Конец"))
+        start_col.addWidget(self.start_edit)
+        end_col = QVBoxLayout()
+        end_col.setSpacing(2)
+        end_col.addWidget(QLabel("Конец"))
         self.end_edit = QDateTimeEdit()
-        side_layout.addWidget(self.end_edit)
+        end_col.addWidget(self.end_edit)
+        range_row.addLayout(start_col, 1)
+        range_row.addLayout(end_col, 1)
+        side_layout.addLayout(range_row)
         for edit in (self.start_edit, self.end_edit):
-            edit.setDisplayFormat("dd.MM.yyyy HH:mm:ss")
+            edit.setDisplayFormat("dd.MM.yyyy HH:mm")
             edit.setCalendarPopup(True)
+            edit.setMinimumWidth(132)
         self.btn_search = QPushButton("Найти записи")
         self.btn_search.setObjectName("PrimaryButton")
         self.btn_search.clicked.connect(self.search)
@@ -483,12 +494,8 @@ class PlaybackWidget(QWidget):
         self.calendar = RecordingCalendar()
         self.calendar.clicked.connect(self._calendar_picked)
         side_layout.addWidget(self.calendar)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(side)
-        scroll.setFixedWidth(312)
-        root.addWidget(scroll)
+        side.setFixedWidth(312)
+        root.addWidget(side)
 
         self.btn_play.clicked.connect(self.toggle_play)
         self.btn_stop.clicked.connect(self.stop)

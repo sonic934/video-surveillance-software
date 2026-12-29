@@ -75,7 +75,7 @@ QTreeWidget {
     outline: none;
     color: #e7eef7;
 }
-QTreeWidget::item { padding: 5px 4px; }
+QTreeWidget::item { padding: 3px 4px; }
 QTreeWidget::item:selected { background: #163044; }
 QTreeWidget::item:hover { background: #15202c; }
 QTreeWidget::indicator {
