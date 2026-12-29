@@ -17,6 +17,7 @@ hiddenimports = [
     "nvr",
     "nvr.app",
     "nvr.ui.main_window",
+    "nvr.update",
     "cv2",
     "numpy",
     "requests",

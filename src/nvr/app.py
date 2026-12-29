@@ -66,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setStyleSheet(APP_QSS)
     window = MainWindow(runtime, demo=args.demo)
     window.show()
+    window.schedule_startup_update_check()
     if not args.demo:
         save_settings(settings, config_path)
     return app.exec()

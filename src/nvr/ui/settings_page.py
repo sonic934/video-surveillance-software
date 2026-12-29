@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,11 +18,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from nvr import __version__
 from nvr.models import AppSettings
 from nvr.ui import strings as S
+from nvr.update import GITHUB_OWNER, GITHUB_REPO
 
 
 class SettingsPage(QWidget):
+    checkUpdatesRequested = Signal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -62,6 +67,11 @@ class SettingsPage(QWidget):
         snap_row.addWidget(self.snapshots)
         snap_row.addWidget(snap_browse)
         self.auto_connect = QCheckBox("Подключать камеры при запуске")
+        self.check_updates = QCheckBox("Проверять обновления при запуске")
+        self.version_label = QLabel(f"Версия {__version__}")
+        self.repo_label = QLabel(f"Обновления: github.com/{GITHUB_OWNER}/{GITHUB_REPO}")
+        self.btn_check_updates = QPushButton("Проверить обновления")
+        self.btn_check_updates.clicked.connect(self.checkUpdatesRequested.emit)
         form.addRow("Режим записи", self.mode)
         form.addRow("Длина сегмента", self.segment)
         form.addRow("Папка архива", storage_row)
@@ -72,9 +82,14 @@ class SettingsPage(QWidget):
         form.addRow("Дозапись после движения", self.post)
         form.addRow("Папка снимков", snap_row)
         form.addRow("", self.auto_connect)
+        form.addRow("", self.check_updates)
         layout.addLayout(form)
         self.btn_save = QPushButton(S.SAVE)
         layout.addWidget(self.btn_save)
+        layout.addWidget(QLabel("О программе"))
+        layout.addWidget(self.version_label)
+        layout.addWidget(self.repo_label)
+        layout.addWidget(self.btn_check_updates)
         layout.addStretch(1)
 
     def load(self, settings: AppSettings) -> None:
@@ -89,6 +104,7 @@ class SettingsPage(QWidget):
         self.post.setValue(int(rec.motion_post_seconds))
         self.snapshots.setText(settings.snapshot_path)
         self.auto_connect.setChecked(settings.auto_connect)
+        self.check_updates.setChecked(settings.check_updates)
 
     def apply_to(self, settings: AppSettings) -> AppSettings:
         settings.recording.mode = str(self.mode.currentData())
@@ -101,6 +117,7 @@ class SettingsPage(QWidget):
         settings.recording.motion_post_seconds = int(self.post.value())
         settings.snapshot_path = self.snapshots.text().strip()
         settings.auto_connect = self.auto_connect.isChecked()
+        settings.check_updates = self.check_updates.isChecked()
         return settings
 
     def _browse_storage(self) -> None:

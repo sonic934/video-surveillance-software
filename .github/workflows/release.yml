@@ -1,0 +1,51 @@
+name: Release OnvifNvr
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install UPX
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\upx.zip"
+          Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v4.2.4/upx-4.2.4-win64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\upx" -Force
+          $upx = Get-ChildItem "$env:RUNNER_TEMP\upx" -Recurse -Filter upx.exe | Select-Object -First 1
+          echo "$($upx.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: src
+        run: pytest -q
+      - name: Build onefile EXE
+        run: pyinstaller --noconfirm --clean nvr.spec
+      - name: Checksums
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\OnvifNvr.exe")) { throw "dist\OnvifNvr.exe missing" }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist\OnvifNvr.exe").Hash.ToLower()
+          Set-Content -Path "dist\OnvifNvr.exe.sha256" -Value "$hash  OnvifNvr.exe" -Encoding ascii
+          Write-Host "SHA256=$hash"
+          Write-Host "BYTES=$((Get-Item 'dist\OnvifNvr.exe').Length)"
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" "dist\OnvifNvr.exe" "dist\OnvifNvr.exe.sha256" --title "${{ github.ref_name }}" --generate-notes

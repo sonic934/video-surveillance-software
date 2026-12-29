@@ -35,6 +35,7 @@ from nvr.ui.live_grid import LiveGrid
 from nvr.ui.playback_widget import PlaybackWidget
 from nvr.ui.ptz_panel import PtzPanel
 from nvr.ui.settings_page import SettingsPage
+from nvr.ui.update_dialog import CheckWorker, offer_update
 from nvr.ui import strings as S
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,8 @@ class MainWindow(QMainWindow):
         self.selected_camera_id = settings.selected_camera_id
         self.motion_flags: dict[str, float] = {}
         self._ptz_client: OnvifClient | None = None
+        self._update_worker: CheckWorker | None = None
+        self._update_manual = False
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -83,6 +86,7 @@ class MainWindow(QMainWindow):
         self.devices.deleteRequested.connect(self.delete_camera)
         self.devices.connectRequested.connect(self.connect_camera)
         self.settings_page.btn_save.clicked.connect(self.save_settings_page)
+        self.settings_page.checkUpdatesRequested.connect(lambda: self.check_for_updates(manual=True))
         self.settings_page.load(settings)
 
         self.stats_timer = QTimer(self)
@@ -98,6 +102,34 @@ class MainWindow(QMainWindow):
         if settings.auto_connect or demo:
             self._start_streams()
         self._update_stats()
+
+    def schedule_startup_update_check(self) -> None:
+        if self.demo or not self.settings.check_updates:
+            return
+        QTimer.singleShot(1500, lambda: self.check_for_updates(manual=False))
+
+    def check_for_updates(self, manual: bool = False) -> None:
+        if self._update_worker and self._update_worker.isRunning():
+            return
+        self._update_manual = manual
+        worker = CheckWorker(self)
+        worker.found.connect(self._on_update_found)
+        worker.current.connect(self._on_update_current)
+        worker.failed.connect(self._on_update_failed)
+        self._update_worker = worker
+        worker.start()
+
+    def _on_update_found(self, release) -> None:
+        offer_update(self, release)
+
+    def _on_update_current(self) -> None:
+        if self._update_manual:
+            QMessageBox.information(self, "Обновления", "Установлена последняя версия.")
+
+    def _on_update_failed(self, message: str) -> None:
+        log.info("Проверка обновлений не удалась: %s", message)
+        if self._update_manual:
+            QMessageBox.warning(self, "Обновления", f"Не удалось проверить обновления: {message}")
 
     def _build_topbar(self) -> QWidget:
         bar = QWidget()

@@ -228,6 +228,7 @@ class AppSettings:
     recording: RecordingSettings = field(default_factory=RecordingSettings)
     snapshot_path: str = ""
     auto_connect: bool = True
+    check_updates: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -238,6 +239,7 @@ class AppSettings:
             "recording": self.recording.to_dict(),
             "snapshot_path": self.snapshot_path,
             "auto_connect": self.auto_connect,
+            "check_updates": self.check_updates,
         }
 
     @classmethod
@@ -255,6 +257,7 @@ class AppSettings:
             recording=recording,
             snapshot_path=str(data.get("snapshot_path") or ""),
             auto_connect=bool(data.get("auto_connect", True)),
+            check_updates=bool(data.get("check_updates", True)),
         )
 
 
