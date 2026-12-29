@@ -11,8 +11,10 @@ from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -21,12 +23,20 @@ from PySide6.QtWidgets import (
 )
 
 from nvr.config import save_settings
-from nvr.models import AppSettings, Camera
+from nvr.models import (
+    SPLIT_NONE,
+    STREAM_AUTO,
+    STREAM_MAIN,
+    STREAM_SUB,
+    AppSettings,
+    Camera,
+)
 from nvr.onvif.client import OnvifClient, OnvifError
 from nvr.recorder.recorder import RecorderService
 from nvr.streams.crop import crop_frame
-from nvr.streams.manager import StreamManager
-from nvr.sysinfo import cpu_percent, disk_free_gb, process_ram_mb
+from nvr.streams.manager import StreamManager, channel_quality, needed_qualities
+from nvr.recorder.storage import archive_usage_gb
+from nvr.sysinfo import cpu_percent, process_ram_mb
 from nvr.ui.camera_dialog import CameraDialog
 from nvr.ui.camera_tree import CameraTree
 from nvr.ui.devices_page import DevicesPage
@@ -39,6 +49,13 @@ from nvr.ui.update_dialog import CheckWorker, offer_update
 from nvr.ui import strings as S
 
 log = logging.getLogger(__name__)
+
+STREAM_TOOLTIP = (
+    "Авто: дополнительный поток в сетке и основной, когда канал увеличен. "
+    "У двухлинзовой камеры обе половины берутся из одного потока, поэтому поток "
+    "декодируется один раз. Если для половин выбраны разные потоки, открываются оба, "
+    "и каждый поток всё равно декодируется только один раз."
+)
 
 
 class FrameBridge(QObject):
@@ -92,6 +109,7 @@ class MainWindow(QMainWindow):
         self._probe_worker: ProbeWorker | None = None
         self._probe_then_add = False
         self._runtime_started = False
+        self._usage_checked_at = 0.0
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -210,6 +228,8 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(title)
         self.tree = CameraTree()
         self.tree.channelSelected.connect(self._select_channel)
+        self.tree.channelActivated.connect(self._open_enlarged)
+        self.tree.contextMenuRequested.connect(self._tree_context_menu)
         side_layout.addWidget(self.tree, 1)
         self.btn_discover = QPushButton("Найти ONVIF-камеры")
         self.btn_discover.setObjectName("GhostButton")
@@ -223,7 +243,8 @@ class MainWindow(QMainWindow):
 
         self.grid = LiveGrid()
         self.grid.channelSelected.connect(self._select_channel)
-        self.grid.channelActivated.connect(self._enlarge_channel)
+        self.grid.channelActivated.connect(self._toggle_enlarge)
+        self.grid.contextMenuRequested.connect(self._tile_context_menu)
         body.addWidget(self.grid, 1)
 
         self.ptz = PtzPanel()
@@ -264,7 +285,7 @@ class MainWindow(QMainWindow):
         bottom_layout.addStretch(1)
         self.lbl_cpu = QLabel("ЦП: —")
         self.lbl_ram = QLabel("ОЗУ: —")
-        self.lbl_disk = QLabel("Диск: —")
+        self.lbl_disk = QLabel("Архив: —")
         for lbl in (self.lbl_cpu, self.lbl_ram, self.lbl_disk):
             lbl.setObjectName("StatLabel")
             bottom_layout.addWidget(lbl)
@@ -279,6 +300,7 @@ class MainWindow(QMainWindow):
             self.devices.set_cameras(self.settings.cameras)
         if index == 3:
             self.settings_page.load(self.settings)
+            self._refresh_archive_usage(force=True)
 
     def camera_by_id(self, camera_id: str) -> Camera | None:
         for camera in self.settings.cameras:
@@ -294,8 +316,13 @@ class MainWindow(QMainWindow):
         return None, None
 
     def _refresh_all(self) -> None:
+        enlarged = self.grid.enlarged_key
         self.grid.set_layout_size(self.settings.layout)
         self.grid.set_channels(self.settings.cameras)
+        if enlarged and any(channel.key == enlarged for camera in self.settings.cameras for channel in camera.channels()):
+            self.grid.enlarged_key = enlarged
+            self.grid._rebuild()
+        self._apply_tile_flags()
         if not self.selected_channel_key:
             channels = []
             for camera in self.settings.cameras:
@@ -309,17 +336,24 @@ class MainWindow(QMainWindow):
         self._update_ptz_panel()
         self.btn_record.setChecked(self.settings.recording.mode != "off")
 
-    def _start_streams(self) -> None:
-        quality = {}
+    def _visible_channel_keys(self) -> set[str]:
+        return {channel.key for channel in self.grid.visible_channels()}
+
+    def _qualities_for_cameras(self) -> dict[str, set[str]]:
+        visible = self._visible_channel_keys()
         enlarged = self.grid.enlarged_key
+        qualities: dict[str, set[str]] = {}
+        for camera in self.settings.cameras:
+            if camera.enabled:
+                qualities[camera.id] = needed_qualities(camera, enlarged, visible)
+        return qualities
+
+    def _start_streams(self) -> None:
+        quality = self._qualities_for_cameras()
         for camera in self.settings.cameras:
             if not camera.enabled:
                 continue
-            q = "sub"
-            if enlarged and enlarged.startswith(camera.id + ":"):
-                q = "main"
-            quality[camera.id] = q
-            stream = self.streams.ensure(camera, q)
+            stream = self.streams.ensure(camera, quality.get(camera.id, {"sub"}))
             if not stream._bound:
                 stream.add_status_listener(self._on_status_thread)
                 stream._bound = True
@@ -331,6 +365,11 @@ class MainWindow(QMainWindow):
                 stream._bound = True
         self.recorder.sync(self.settings.cameras, self.settings.recording)
 
+    def _apply_tile_flags(self) -> None:
+        for tile in self.grid.tiles.values():
+            tile.show_timestamp = self.settings.show_tile_timestamp
+            tile.update()
+
     def _on_status_thread(self, camera_id: str, status: str) -> None:
         self.bridge.statusReady.emit(camera_id, status)
 
@@ -341,16 +380,23 @@ class MainWindow(QMainWindow):
             stream = self.streams.get(camera.id)
             if stream is None:
                 continue
-            frame = stream.latest_frame()
-            if frame is None:
-                continue
-            self._render_camera_frame(camera, frame)
+            motion_frame = stream.latest_frame("main")
+            if motion_frame is None:
+                motion_frame = stream.latest_frame("sub")
+            if motion_frame is None:
+                motion_frame = stream.latest_frame()
+            if motion_frame is not None:
+                self._note_motion(camera, motion_frame)
+            self._render_camera_frame(camera, stream)
 
-    def _render_camera_frame(self, camera: Camera, frame) -> None:
+    def _note_motion(self, camera: Camera, frame) -> None:
         fired = self.recorder.on_frame(camera.id, frame)
         now = datetime.now().timestamp()
         for key in fired:
             self.motion_flags[key] = now + 2.0
+
+    def _render_camera_frame(self, camera: Camera, stream) -> None:
+        now = datetime.now().timestamp()
         recording = self.recorder.is_recording(camera.id)
         if self.demo and camera.recording_mode == "continuous":
             recording = True
@@ -358,11 +404,18 @@ class MainWindow(QMainWindow):
             tile = self.grid.tile(channel.key)
             if tile is None:
                 continue
+            quality = channel_quality(channel.stream or STREAM_AUTO, self.grid.enlarged_key == channel.key)
+            frame = stream.latest_frame(quality)
+            if frame is None:
+                frame = stream.latest_frame()
+            if frame is None:
+                continue
             cropped = crop_frame(frame, channel.crop)
             tile.title = channel.name
             tile.recording = recording
             tile.motion = self.motion_flags.get(channel.key, 0) > now
             tile.status = ""
+            tile.show_timestamp = self.settings.show_tile_timestamp
             tile.set_frame(cropped)
 
     def _on_status_ui(self, camera_id: str, status: str) -> None:
@@ -402,23 +455,24 @@ class MainWindow(QMainWindow):
         self.settings.selected_camera_id = self.selected_camera_id
         self._update_ptz_panel()
 
-    def _enlarge_channel(self, key: str) -> None:
+    def _toggle_enlarge(self, key: str) -> None:
+        if not key:
+            return
+        self.grid.enlarge(key)
         self._select_channel(key)
-        camera, _channel = self.channel_by_key(key)
-        quality = {}
-        for cam in self.settings.cameras:
-            quality[cam.id] = "main" if camera and cam.id == camera.id and self.grid.enlarged_key else "sub"
-        if not self.grid.enlarged_key:
-            quality = {cam.id: "sub" for cam in self.settings.cameras}
-        self.streams.sync(self.settings.cameras, quality)
-        for cam in self.settings.cameras:
-            stream = self.streams.get(cam.id)
-            if stream and not stream._bound:
-                stream.add_status_listener(self._on_status_thread)
-                stream._bound = True
+        self._start_streams()
+
+    def _open_enlarged(self, key: str) -> None:
+        if not key:
+            return
+        if self.grid.enlarged_key != key:
+            self.grid.enlarge(key)
+        self._select_channel(key)
+        self._start_streams()
 
     def _set_layout(self, size: int) -> None:
         self.settings.layout = size
+        self.grid.enlarged_key = ""
         self.grid.set_layout_size(size)
         self._persist()
         self._start_streams()
@@ -580,7 +634,10 @@ class MainWindow(QMainWindow):
         if not camera or not channel:
             return
         stream = self.streams.get(camera.id)
-        frame = stream.latest_frame() if stream else None
+        frame = None
+        if stream:
+            quality = channel_quality(channel.stream or STREAM_AUTO, self.grid.enlarged_key == channel.key)
+            frame = stream.latest_frame(quality) or stream.latest_frame()
         if frame is None:
             QMessageBox.warning(self, S.SNAPSHOT, S.SNAPSHOT_FAIL)
             return
@@ -614,15 +671,178 @@ class MainWindow(QMainWindow):
         self.settings_page.apply_to(self.settings)
         self._persist()
         self.recorder.sync(self.settings.cameras, self.settings.recording)
+        self.recorder.enforce_storage()
+        self._apply_tile_flags()
+        self._refresh_archive_usage(force=True)
         QMessageBox.information(self, S.TAB_SETTINGS, S.SETTINGS_SAVED)
 
     def _update_stats(self) -> None:
         self.lbl_cpu.setText(f"ЦП: {cpu_percent():.0f}%")
         self.lbl_ram.setText(f"ОЗУ: {process_ram_mb():.0f} МБ")
-        free = disk_free_gb(self.settings.recording.storage_path)
-        self.lbl_disk.setText(f"Диск: {free:.0f} ГБ свободно")
+        self._refresh_archive_usage()
         recording_any = any(self.recorder.is_recording(c.id) for c in self.settings.cameras)
         self.btn_record.setChecked(recording_any or self.settings.recording.mode != "off")
+
+    def _refresh_archive_usage(self, force: bool = False) -> None:
+        now = datetime.now().timestamp()
+        if not force and now - self._usage_checked_at < 5:
+            return
+        self._usage_checked_at = now
+        path = self.settings.recording.storage_path
+        quota = float(self.settings.recording.max_archive_gb or 50)
+        used = archive_usage_gb(Path(path)) if path else 0.0
+        text = f"Архив: {used:.1f} из {quota:.0f} ГБ"
+        self.lbl_disk.setText(text)
+        if self.stack.currentIndex() == 3:
+            self.settings_page.usage_label.setText(text)
+
+    def _camera_recording_on(self, camera: Camera) -> bool:
+        if camera.recording_mode and camera.recording_mode != "inherit":
+            return camera.recording_mode != "off"
+        return self.settings.recording.mode != "off"
+
+    def _set_channel_stream(self, camera: Camera, indexes: list[int], preference: str) -> None:
+        streams = list(camera.channel_streams)
+        count = max(len(camera.channels()), max(indexes, default=-1) + 1)
+        while len(streams) < count:
+            streams.append(STREAM_AUTO)
+        for index in indexes:
+            streams[index] = preference
+        camera.channel_streams = streams
+        self._persist()
+        self._refresh_all()
+        self._start_streams()
+
+    def _rename_camera(self, camera: Camera) -> None:
+        text, ok = QInputDialog.getText(self, "Переименовать", "Имя камеры:", text=camera.name)
+        if not ok:
+            return
+        name = text.strip()
+        if not name:
+            return
+        camera.name = name
+        if camera.split_mode == SPLIT_NONE:
+            camera.channel_names = [name]
+        self._persist()
+        self._refresh_all()
+
+    def _rename_channel(self, camera: Camera, channel_key: str) -> None:
+        _camera, channel = self.channel_by_key(channel_key)
+        if channel is None:
+            return
+        if camera.split_mode == SPLIT_NONE:
+            self._rename_camera(camera)
+            return
+        text, ok = QInputDialog.getText(self, "Переименовать", "Имя канала:", text=channel.name)
+        if not ok:
+            return
+        name = text.strip()
+        if not name:
+            return
+        names = list(camera.channel_names)
+        while len(names) < len(camera.channels()):
+            names.append("")
+        names[channel.index] = name
+        camera.channel_names = names
+        self._persist()
+        self._refresh_all()
+
+    def _toggle_camera_record(self, camera: Camera) -> None:
+        if self._camera_recording_on(camera):
+            camera.recording_mode = "off"
+        elif self.settings.recording.mode == "off":
+            camera.recording_mode = "continuous"
+        else:
+            camera.recording_mode = "inherit"
+        self._persist()
+        self.recorder.sync(self.settings.cameras, self.settings.recording)
+        self.btn_record.setChecked(any(self._camera_recording_on(item) for item in self.settings.cameras))
+
+    def _add_stream_menu(self, menu: QMenu, camera: Camera, indexes: list[int]) -> None:
+        stream_menu = menu.addMenu("Поток")
+        stream_menu.setToolTip(STREAM_TOOLTIP)
+        current = STREAM_AUTO
+        channels = camera.channels()
+        prefs = {channels[i].stream for i in indexes if 0 <= i < len(channels)}
+        if len(prefs) == 1:
+            current = next(iter(prefs))
+        choices = (
+            (STREAM_AUTO, "Авто"),
+            (STREAM_MAIN, "Основной"),
+            (STREAM_SUB, "Дополнительный"),
+        )
+        for value, label in choices:
+            action = stream_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(current == value)
+            action.setToolTip(STREAM_TOOLTIP)
+            action.triggered.connect(
+                lambda _checked=False, pref=value: self._set_channel_stream(camera, indexes, pref)
+            )
+
+    def _tile_context_menu(self, channel_key: str, global_pos) -> None:
+        camera, channel = self.channel_by_key(channel_key)
+        if not camera or not channel:
+            return
+        self._select_channel(channel_key)
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        rename = menu.addAction("Переименовать")
+        rename.triggered.connect(lambda: self._rename_channel(camera, channel_key))
+        self._add_stream_menu(menu, camera, [channel.index])
+        menu.addSeparator()
+        snap = menu.addAction("Снимок")
+        snap.triggered.connect(self.take_snapshot)
+        record_on = self._camera_recording_on(camera)
+        record = menu.addAction("Запись выкл" if record_on else "Запись вкл")
+        record.triggered.connect(lambda: self._toggle_camera_record(camera))
+        enlarged = self.grid.enlarged_key == channel_key
+        full = menu.addAction("Вернуть сетку" if enlarged else "Открыть на весь экран")
+        full.triggered.connect(lambda: self._toggle_enlarge(channel_key) if enlarged else self._open_enlarged(channel_key))
+        stamp = menu.addAction("Показывать время")
+        stamp.setCheckable(True)
+        stamp.setChecked(self.settings.show_tile_timestamp)
+        stamp.triggered.connect(self._toggle_timestamp_overlay)
+        menu.exec(global_pos)
+
+    def _tree_context_menu(self, kind: str, camera_id: str, channel_key: str, global_pos) -> None:
+        camera = self.camera_by_id(camera_id)
+        if not camera:
+            return
+        if channel_key:
+            self._select_channel(channel_key)
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        if kind == "camera":
+            rename = menu.addAction("Переименовать")
+            rename.triggered.connect(lambda: self._rename_camera(camera))
+            indexes = [channel.index for channel in camera.channels()]
+        else:
+            rename = menu.addAction("Переименовать")
+            rename.triggered.connect(lambda: self._rename_channel(camera, channel_key))
+            _camera, channel = self.channel_by_key(channel_key)
+            indexes = [channel.index] if channel else [0]
+        self._add_stream_menu(menu, camera, indexes)
+        menu.addSeparator()
+        if channel_key:
+            snap = menu.addAction("Снимок")
+            snap.triggered.connect(self.take_snapshot)
+        record_on = self._camera_recording_on(camera)
+        record = menu.addAction("Запись выкл" if record_on else "Запись вкл")
+        record.triggered.connect(lambda: self._toggle_camera_record(camera))
+        if channel_key:
+            enlarged = self.grid.enlarged_key == channel_key
+            full = menu.addAction("Вернуть сетку" if enlarged else "Открыть на весь экран")
+            full.triggered.connect(
+                lambda: self._toggle_enlarge(channel_key) if enlarged else self._open_enlarged(channel_key)
+            )
+        menu.exec(global_pos)
+
+    def _toggle_timestamp_overlay(self, checked: bool) -> None:
+        self.settings.show_tile_timestamp = bool(checked)
+        self.settings_page.show_timestamp.setChecked(self.settings.show_tile_timestamp)
+        self._persist()
+        self._apply_tile_flags()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_Escape and self.grid.enlarged_key:

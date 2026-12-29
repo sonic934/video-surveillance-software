@@ -12,6 +12,11 @@ SPLIT_LEFT_RIGHT = "left_right"
 SPLIT_CUSTOM = "custom"
 SPLIT_MODES = (SPLIT_NONE, SPLIT_TOP_BOTTOM, SPLIT_LEFT_RIGHT, SPLIT_CUSTOM)
 
+STREAM_AUTO = "auto"
+STREAM_MAIN = "main"
+STREAM_SUB = "sub"
+STREAM_CHOICES = (STREAM_AUTO, STREAM_MAIN, STREAM_SUB)
+
 
 def new_id() -> str:
     return uuid4().hex[:12]
@@ -101,6 +106,7 @@ class VirtualChannel:
     index: int
     name: str
     crop: CropRect
+    stream: str = STREAM_AUTO
 
     @property
     def key(self) -> str:
@@ -131,6 +137,7 @@ class Camera:
     split_mode: str = SPLIT_NONE
     custom_crops: list[CropRect] = field(default_factory=list)
     channel_names: list[str] = field(default_factory=list)
+    channel_streams: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -144,9 +151,11 @@ class Camera:
         crops_raw = filtered.pop("custom_crops", []) or []
         crops = [CropRect.from_dict(item) if isinstance(item, dict) else item for item in crops_raw]
         names = list(filtered.pop("channel_names", []) or [])
+        streams = list(filtered.pop("channel_streams", []) or [])
         camera = cls(**filtered)
         camera.custom_crops = crops
         camera.channel_names = [str(n) for n in names]
+        camera.channel_streams = [str(item) if str(item) in STREAM_CHOICES else STREAM_AUTO for item in streams]
         if camera.split_mode not in SPLIT_MODES:
             camera.split_mode = SPLIT_NONE
         return camera
@@ -162,6 +171,13 @@ def build_virtual_channels(camera: Camera) -> list[VirtualChannel]:
         if index < len(names) and names[index].strip():
             return names[index].strip()
         return default
+
+    streams = list(camera.channel_streams or [])
+
+    def channel_stream(index: int) -> str:
+        if index < len(streams) and streams[index] in STREAM_CHOICES:
+            return streams[index]
+        return STREAM_AUTO
 
     mode = camera.split_mode if camera.split_mode in SPLIT_MODES else SPLIT_NONE
     if mode == SPLIT_TOP_BOTTOM:
@@ -192,6 +208,7 @@ def build_virtual_channels(camera: Camera) -> list[VirtualChannel]:
                 index=index,
                 name=crop.name or camera.name,
                 crop=crop,
+                stream=channel_stream(index),
             )
         )
     return channels
@@ -202,8 +219,9 @@ class RecordingSettings:
     mode: str = "continuous"  # off | continuous | motion | both
     segment_minutes: int = 10
     storage_path: str = ""
-    retention_days: int = 14
-    min_free_gb: float = 5.0
+    retention_days: int = 14  # 0 — срок хранения не ограничивать
+    min_free_gb: float = 5.0  # сохраняется из старых настроек, очистка идёт по квоте
+    max_archive_gb: float = 50.0
     motion_threshold: float = 12.0
     motion_min_area: float = 0.012
     motion_post_seconds: int = 20
@@ -216,7 +234,12 @@ class RecordingSettings:
     def from_dict(cls, data: dict[str, Any]) -> "RecordingSettings":
         known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
         filtered = {k: v for k, v in data.items() if k in known}
-        return cls(**filtered)
+        settings = cls(**filtered)
+        if settings.max_archive_gb <= 0:
+            settings.max_archive_gb = 50.0
+        if settings.retention_days < 0:
+            settings.retention_days = 0
+        return settings
 
 
 @dataclass
@@ -229,6 +252,7 @@ class AppSettings:
     snapshot_path: str = ""
     auto_connect: bool = True
     check_updates: bool = True
+    show_tile_timestamp: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -240,6 +264,7 @@ class AppSettings:
             "snapshot_path": self.snapshot_path,
             "auto_connect": self.auto_connect,
             "check_updates": self.check_updates,
+            "show_tile_timestamp": self.show_tile_timestamp,
         }
 
     @classmethod
@@ -258,6 +283,7 @@ class AppSettings:
             snapshot_path=str(data.get("snapshot_path") or ""),
             auto_connect=bool(data.get("auto_connect", True)),
             check_updates=bool(data.get("check_updates", True)),
+            show_tile_timestamp=bool(data.get("show_tile_timestamp", False)),
         )
 
 

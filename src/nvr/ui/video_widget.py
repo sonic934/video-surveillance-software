@@ -7,7 +7,7 @@ from datetime import datetime
 import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget
 
 
 def ndarray_to_qimage(frame: np.ndarray) -> QImage:
@@ -27,6 +27,7 @@ def ndarray_to_qimage(frame: np.ndarray) -> QImage:
 class VideoWidget(QWidget):
     clicked = Signal(str)
     doubleClicked = Signal(str)
+    contextMenuRequested = Signal(str, object)
 
     def __init__(self, channel_key: str = "", parent=None) -> None:
         super().__init__(parent)
@@ -37,8 +38,10 @@ class VideoWidget(QWidget):
         self.motion = False
         self.selected = False
         self.timestamp = ""
+        self.show_timestamp = False
         self._pixmap: QPixmap | None = None
-        self.setMinimumSize(160, 90)
+        self.setMinimumSize(80, 45)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
 
     def set_frame(self, frame: np.ndarray | None) -> None:
@@ -62,7 +65,7 @@ class VideoWidget(QWidget):
         if self._pixmap and not self._pixmap.isNull():
             scaled = self._pixmap.scaled(
                 self.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
             x = (self.width() - scaled.width()) // 2
@@ -80,7 +83,8 @@ class VideoWidget(QWidget):
             painter.fillRect(8, 8, metrics_w, 22, QColor(0, 0, 0, 150))
             painter.setPen(QColor("#f2f4f7"))
             painter.drawText(16, 24, self.title)
-        if self.timestamp:
+        stamp_visible = bool(self.show_timestamp and self.timestamp)
+        if stamp_visible:
             tw = painter.fontMetrics().horizontalAdvance(self.timestamp) + 16
             painter.fillRect(self.width() - tw - 8, 8, tw, 22, QColor(0, 0, 0, 150))
             painter.setPen(QColor("#f2f4f7"))
@@ -88,12 +92,13 @@ class VideoWidget(QWidget):
         if self.recording:
             rec_w = 52
             rec_x = self.width() - rec_w - 8
-            painter.fillRect(rec_x, 34, rec_w, 20, QColor(0, 0, 0, 150))
+            rec_y = 34 if stamp_visible else 8
+            painter.fillRect(rec_x, rec_y, rec_w, 20, QColor(0, 0, 0, 150))
             painter.setBrush(QColor("#e53935"))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(rec_x + 6, 39, 10, 10)
+            painter.drawEllipse(rec_x + 6, rec_y + 5, 10, 10)
             painter.setPen(QColor("#ff6b6b"))
-            painter.drawText(rec_x + 20, 49, "REC")
+            painter.drawText(rec_x + 20, rec_y + 15, "REC")
         if self.motion:
             painter.setPen(QColor("#ffca28"))
             painter.drawText(10, self.height() - 10, "движение")
@@ -109,3 +114,9 @@ class VideoWidget(QWidget):
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self.doubleClicked.emit(self.channel_key)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        if self.channel_key:
+            self.clicked.emit(self.channel_key)
+            self.contextMenuRequested.emit(self.channel_key, event.globalPos())
+            event.accept()

@@ -2,42 +2,29 @@
 
 from __future__ import annotations
 
-import os
+import logging
 import shutil
 import sys
 import time
 from pathlib import Path
 
+log = logging.getLogger(__name__)
+
 _last_cpu = None
 _last_wall = None
+_ram_error_logged = False
 
 
 def process_ram_mb() -> float:
+    """Рабочий набор текущего процесса, в мегабайтах."""
     if sys.platform == "win32":
         try:
-            import ctypes
-            from ctypes import wintypes
-
-            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-                _fields_ = [
-                    ("cb", wintypes.DWORD),
-                    ("PageFaultCount", wintypes.DWORD),
-                    ("PeakWorkingSetSize", ctypes.c_size_t),
-                    ("WorkingSetSize", ctypes.c_size_t),
-                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                    ("PagefileUsage", ctypes.c_size_t),
-                    ("PeakPagefileUsage", ctypes.c_size_t),
-                ]
-
-            counters = PROCESS_MEMORY_COUNTERS()
-            counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
-            return counters.WorkingSetSize / (1024 * 1024)
+            return _ram_windows()
         except Exception:
+            global _ram_error_logged
+            if not _ram_error_logged:
+                log.exception("Не удалось прочитать ОЗУ процесса")
+                _ram_error_logged = True
             return 0.0
     try:
         with open("/proc/self/status", encoding="utf-8") as fh:
@@ -48,6 +35,43 @@ def process_ram_mb() -> float:
     except OSError:
         pass
     return 0.0
+
+
+def _ram_windows() -> float:
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetCurrentProcess.argtypes = []
+
+    getter = getattr(kernel32, "K32GetProcessMemoryInfo", None)
+    if getter is None:
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        getter = psapi.GetProcessMemoryInfo
+    getter.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+    getter.restype = wintypes.BOOL
+
+    counters = PROCESS_MEMORY_COUNTERS()
+    counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+    handle = kernel32.GetCurrentProcess()
+    if not getter(handle, ctypes.byref(counters), counters.cb):
+        raise OSError(ctypes.get_last_error(), "GetProcessMemoryInfo")
+    return float(counters.WorkingSetSize) / (1024 * 1024)
 
 
 def cpu_percent() -> float:

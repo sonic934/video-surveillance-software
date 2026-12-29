@@ -7,7 +7,7 @@ from nvr.config import load_settings, save_settings
 from nvr.credentials import decrypt_secret, encrypt_secret, is_encrypted
 from nvr.models import SPLIT_TOP_BOTTOM, AppSettings, Camera
 from nvr.recorder.ffmpeg import build_record_command
-from nvr.recorder.storage import cleanup_storage
+from nvr.recorder.storage import archive_usage_bytes, cleanup_storage
 
 
 def test_password_roundtrip(tmp_path, monkeypatch):
@@ -56,6 +56,54 @@ def test_settings_persist_split_and_encrypted_password(tmp_path, monkeypatch):
     assert len(loaded.cameras[0].channels()) == 2
 
 
+def _aged_file(path: Path, size: int, age_seconds: float) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    stamp = time.time() - age_seconds
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_quota_deletes_oldest_segments_across_cameras(tmp_path):
+    oldest = _aged_file(tmp_path / "cam-a" / "a_old.mkv", 800, 300)
+    middle = _aged_file(tmp_path / "cam-b" / "b_mid.mkv", 800, 200)
+    newest = _aged_file(tmp_path / "cam-a" / "a_new.mkv", 800, 100)
+    quota_gb = 1700 / (1024 ** 3)
+    deleted = cleanup_storage(tmp_path, retention_days=0, max_archive_gb=quota_gb)
+    assert oldest in deleted
+    assert not oldest.exists()
+    assert middle.exists()
+    assert newest.exists()
+    assert archive_usage_bytes(tmp_path) <= 1700
+
+
+def test_emergency_floor_deletes_oldest_when_disk_is_low(tmp_path, monkeypatch):
+    oldest = _aged_file(tmp_path / "cam" / "old.mkv", 100, 120)
+    newest = _aged_file(tmp_path / "cam" / "new.mkv", 100, 90)
+    calls = {"n": 0}
+
+    def fake_free(_path):
+        calls["n"] += 1
+        return 0.2 if oldest.exists() else 1.5
+
+    monkeypatch.setattr("nvr.recorder.storage.free_gb", fake_free)
+    deleted = cleanup_storage(tmp_path, retention_days=0, max_archive_gb=1000, emergency_free_gb=1.0)
+    assert oldest in deleted
+    assert newest.exists()
+
+
+def test_quota_setting_persists(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    path = tmp_path / "settings.json"
+    settings = AppSettings()
+    settings.recording.max_archive_gb = 50
+    settings.recording.retention_days = 0
+    save_settings(settings, path)
+    loaded = load_settings(path)
+    assert loaded.recording.max_archive_gb == 50
+    assert loaded.recording.retention_days == 0
+
+
 def test_cleanup_retention(tmp_path):
     old = tmp_path / "cam" / "2020-01-01"
     old.mkdir(parents=True)
@@ -66,7 +114,7 @@ def test_cleanup_retention(tmp_path):
     fresh_dir.mkdir(parents=True)
     fresh = fresh_dir / "cam_20990101_000000.mkv"
     fresh.write_bytes(b"new")
-    deleted = cleanup_storage(tmp_path, retention_days=14, min_free_gb=0)
+    deleted = cleanup_storage(tmp_path, retention_days=14, max_archive_gb=1000)
     assert stale in deleted or not stale.exists()
     assert fresh.exists()
 

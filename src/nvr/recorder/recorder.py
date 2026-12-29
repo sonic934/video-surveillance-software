@@ -13,7 +13,7 @@ from nvr.archive.catalog import camera_dir
 from nvr.models import Camera, RecordingSettings, VirtualChannel
 from nvr.recorder.ffmpeg import build_record_command, find_ffmpeg
 from nvr.recorder.motion import MotionDetector
-from nvr.recorder.storage import cleanup_storage
+from nvr.recorder.storage import EMERGENCY_FREE_GB, cleanup_storage, free_gb
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +71,10 @@ class CameraRecorder:
                 self.recording = True
                 return
             if time.time() < self._retry_after:
+                return
+            if free_gb(self.storage_root()) < EMERGENCY_FREE_GB:
+                self.last_error = "Мало места на диске"
+                log.warning("Запись %s не запущена: свободно меньше %.0f ГБ", self.camera.name, EMERGENCY_FREE_GB)
                 return
             url = self.camera.main_rtsp or self.camera.sub_rtsp
             if not url:
@@ -167,6 +171,7 @@ class RecorderService:
         self.recorders: dict[str, CameraRecorder] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.disk_blocked = False
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -196,7 +201,10 @@ class RecorderService:
                 self.recorders[camera.id] = recorder
             else:
                 recorder.update_settings(camera, settings)
-            recorder.start_continuous_if_needed()
+            if recorder.mode == "off" or self.disk_blocked:
+                recorder.stop()
+            else:
+                recorder.start_continuous_if_needed()
 
     def on_frame(self, camera_id: str, frame) -> list[str]:
         recorder = self.recorders.get(camera_id)
@@ -217,14 +225,33 @@ class RecorderService:
                 except Exception:
                     log.exception("Ошибка обслуживания записи")
             now = time.time()
-            if now - last_cleanup > 60:
+            if now - last_cleanup > 15:
                 last_cleanup = now
                 try:
-                    cleanup_storage(
-                        Path(self.settings.storage_path),
-                        retention_days=self.settings.retention_days,
-                        min_free_gb=self.settings.min_free_gb,
-                    )
+                    self.enforce_storage()
                 except Exception:
                     log.exception("Ошибка очистки архива")
             self._stop.wait(1.0)
+
+    def enforce_storage(self) -> None:
+        root = Path(self.settings.storage_path or ".")
+        cleanup_storage(
+            root,
+            retention_days=self.settings.retention_days,
+            max_archive_gb=self.settings.max_archive_gb,
+            emergency_free_gb=EMERGENCY_FREE_GB,
+        )
+        free = free_gb(root)
+        if free < EMERGENCY_FREE_GB:
+            if not self.disk_blocked:
+                log.warning("Свободно %.2f ГБ, запись остановлена до освобождения места", free)
+            self.disk_blocked = True
+            for recorder in list(self.recorders.values()):
+                recorder.stop()
+            return
+        if self.disk_blocked:
+            log.info("Свободное место восстановлено, запись продолжается")
+            self.disk_blocked = False
+            for recorder in list(self.recorders.values()):
+                if recorder.mode != "off":
+                    recorder.start_continuous_if_needed()

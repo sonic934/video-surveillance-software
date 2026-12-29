@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QGridLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QSizePolicy, QWidget
 
 from nvr.models import Camera, VirtualChannel
 from nvr.ui.video_widget import VideoWidget
@@ -12,6 +12,7 @@ from nvr.ui.video_widget import VideoWidget
 class LiveGrid(QWidget):
     channelSelected = Signal(str)
     channelActivated = Signal(str)
+    contextMenuRequested = Signal(str, object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -20,6 +21,7 @@ class LiveGrid(QWidget):
         self.channels: list[VirtualChannel] = []
         self.tiles: dict[str, VideoWidget] = {}
         self.selected_key = ""
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(4, 4, 4, 4)
         self._grid.setSpacing(4)
@@ -27,8 +29,9 @@ class LiveGrid(QWidget):
     def set_layout_size(self, size: int) -> None:
         if size not in (1, 4, 9, 16):
             size = 4
+        if size != self.layout_size:
+            self.enlarged_key = ""
         self.layout_size = size
-        self.enlarged_key = ""
         self._rebuild()
 
     def set_channels(self, cameras: list[Camera]) -> None:
@@ -83,6 +86,7 @@ class LiveGrid(QWidget):
                 tile.selected = channel.key == self.selected_key
                 tile.clicked.connect(self._on_click)
                 tile.doubleClicked.connect(self._on_double)
+                tile.contextMenuRequested.connect(self.contextMenuRequested.emit)
                 self.tiles[channel.key] = tile
                 self._grid.addWidget(tile, row, col)
             else:
@@ -90,8 +94,15 @@ class LiveGrid(QWidget):
                 placeholder.title = ""
                 placeholder.status = "Пусто"
                 self._grid.addWidget(placeholder, row, col)
+        # Сброс старых stretch: иначе после сетки 2x2 увеличенная плитка
+        # остаётся в верхней левой ячейке.
+        for i in range(16):
+            self._grid.setColumnStretch(i, 0)
+            self._grid.setRowStretch(i, 0)
+        rows = 1 if self.enlarged_key else cols
         for i in range(cols):
             self._grid.setColumnStretch(i, 1)
+        for i in range(rows):
             self._grid.setRowStretch(i, 1)
 
     def _on_click(self, key: str) -> None:
@@ -102,5 +113,5 @@ class LiveGrid(QWidget):
         self.channelSelected.emit(key)
 
     def _on_double(self, key: str) -> None:
+        # Увеличение делает главное окно: сначала меняется сетка, затем поток.
         self.channelActivated.emit(key)
-        self.enlarge(key)

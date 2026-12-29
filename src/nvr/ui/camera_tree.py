@@ -36,6 +36,8 @@ def _cam_icon() -> QIcon:
 class CameraTree(QTreeWidget):
     channelSelected = Signal(str)
     cameraSelected = Signal(str)
+    channelActivated = Signal(str)
+    contextMenuRequested = Signal(str, str, str, object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -43,6 +45,9 @@ class CameraTree(QTreeWidget):
         self.setRootIsDecorated(True)
         self.setIndentation(14)
         self.itemSelectionChanged.connect(self._on_select)
+        self.itemDoubleClicked.connect(self._on_double)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._on_context)
         self._status: dict[str, str] = {}
 
     def set_cameras(self, cameras: list[Camera], selected_key: str = "") -> None:
@@ -91,3 +96,22 @@ class CameraTree(QTreeWidget):
         self.cameraSelected.emit(camera_id)
         if channel_key:
             self.channelSelected.emit(channel_key)
+
+    def _on_double(self, item: QTreeWidgetItem, _column: int) -> None:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        _kind, _camera_id, channel_key = data
+        if channel_key:
+            self.channelActivated.emit(channel_key)
+
+    def _on_context(self, pos) -> None:
+        item = self.itemAt(pos)
+        if item is None:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        kind, camera_id, channel_key = data
+        self.setCurrentItem(item)
+        self.contextMenuRequested.emit(kind, camera_id, channel_key or "", self.viewport().mapToGlobal(pos))
