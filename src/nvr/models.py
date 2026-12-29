@@ -17,6 +17,12 @@ STREAM_MAIN = "main"
 STREAM_SUB = "sub"
 STREAM_CHOICES = (STREAM_AUTO, STREAM_MAIN, STREAM_SUB)
 
+RECORD_WHOLE = "whole"
+RECORD_CHANNELS = "channels"
+RECORD_LAYOUTS = (RECORD_WHOLE, RECORD_CHANNELS)
+RECORD_MODES = ("inherit", "off", "continuous", "motion", "both")
+RECORD_STREAMS = (STREAM_MAIN, STREAM_SUB)
+
 
 def new_id() -> str:
     return uuid4().hex[:12]
@@ -138,6 +144,12 @@ class Camera:
     custom_crops: list[CropRect] = field(default_factory=list)
     channel_names: list[str] = field(default_factory=list)
     channel_streams: list[str] = field(default_factory=list)
+    record_layout: str = RECORD_WHOLE  # whole | channels
+    channel_record_modes: list[str] = field(default_factory=list)
+    channel_record_streams: list[str] = field(default_factory=list)
+
+    def records_per_channel(self) -> bool:
+        return self.split_mode != SPLIT_NONE and self.record_layout == RECORD_CHANNELS
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -152,12 +164,28 @@ class Camera:
         crops = [CropRect.from_dict(item) if isinstance(item, dict) else item for item in crops_raw]
         names = list(filtered.pop("channel_names", []) or [])
         streams = list(filtered.pop("channel_streams", []) or [])
+        record_modes = list(filtered.pop("channel_record_modes", []) or [])
+        record_streams = list(filtered.pop("channel_record_streams", []) or [])
+        layout_missing = "record_layout" not in data
         camera = cls(**filtered)
         camera.custom_crops = crops
         camera.channel_names = [str(n) for n in names]
         camera.channel_streams = [str(item) if str(item) in STREAM_CHOICES else STREAM_AUTO for item in streams]
+        camera.channel_record_modes = [
+            str(item) if str(item) in RECORD_MODES else "inherit" for item in record_modes
+        ]
+        camera.channel_record_streams = [
+            str(item) if str(item) in RECORD_STREAMS else STREAM_MAIN for item in record_streams
+        ]
         if camera.split_mode not in SPLIT_MODES:
             camera.split_mode = SPLIT_NONE
+        if camera.record_layout not in RECORD_LAYOUTS:
+            camera.record_layout = RECORD_WHOLE
+        # Старые настройки двухлинзовой камеры без поля пишут каналы отдельно.
+        if layout_missing and camera.split_mode != SPLIT_NONE:
+            camera.record_layout = RECORD_CHANNELS
+        if camera.split_mode == SPLIT_NONE:
+            camera.record_layout = RECORD_WHOLE
         return camera
 
     def channels(self) -> list[VirtualChannel]:
@@ -212,6 +240,33 @@ def build_virtual_channels(camera: Camera) -> list[VirtualChannel]:
             )
         )
     return channels
+
+
+def camera_record_mode(camera: Camera, global_mode: str) -> str:
+    if camera.recording_mode and camera.recording_mode != "inherit":
+        return camera.recording_mode
+    return global_mode or "off"
+
+
+def channel_record_mode(camera: Camera, index: int, global_mode: str) -> str:
+    parent = camera_record_mode(camera, global_mode)
+    modes = camera.channel_record_modes or []
+    if 0 <= index < len(modes) and modes[index] in RECORD_MODES and modes[index] != "inherit":
+        return modes[index]
+    return parent
+
+
+def channel_record_stream(camera: Camera, index: int) -> str:
+    streams = camera.channel_record_streams or []
+    if 0 <= index < len(streams) and streams[index] in RECORD_STREAMS:
+        return streams[index]
+    return STREAM_MAIN
+
+
+def record_stream_url(camera: Camera, preference: str) -> str:
+    if preference == STREAM_SUB:
+        return camera.sub_rtsp or camera.main_rtsp
+    return camera.main_rtsp or camera.sub_rtsp
 
 
 @dataclass

@@ -10,6 +10,7 @@ from pathlib import Path
 from nvr.recorder.storage import VIDEO_SUFFIXES
 
 STAMP_RE = re.compile(r"(?P<stamp>\d{8}_\d{6})")
+CHANNEL_RE = re.compile(r"_ch(?P<index>\d+)_\d{8}_\d{6}$")
 
 
 @dataclass
@@ -19,10 +20,19 @@ class RecordingItem:
     camera_name: str
     started_at: datetime
     size_bytes: int
+    ended_at: datetime | None = None
+    channel_index: int | None = None
 
     @property
     def date_key(self) -> str:
         return self.started_at.strftime("%Y-%m-%d")
+
+
+def parse_channel_index(path: Path) -> int | None:
+    match = CHANNEL_RE.search(path.stem)
+    if not match:
+        return None
+    return int(match.group("index"))
 
 
 def parse_started_at(path: Path) -> datetime:
@@ -69,12 +79,32 @@ def list_recordings(
             camera_name=cam_name or cam_id,
             started_at=started,
             size_bytes=path.stat().st_size,
+            channel_index=parse_channel_index(path),
         )
         if date_key and item.date_key != date_key:
             continue
         items.append(item)
     items.sort(key=lambda item: item.started_at)
+    _fill_end_times(items)
     return items
+
+
+def _fill_end_times(items: list[RecordingItem]) -> None:
+    grouped: dict[str, list[RecordingItem]] = {}
+    for item in items:
+        grouped.setdefault(f"{item.camera_id}:{item.channel_index}", []).append(item)
+    for group in grouped.values():
+        group.sort(key=lambda item: item.started_at)
+        for index, item in enumerate(group):
+            if index + 1 < len(group):
+                item.ended_at = group[index + 1].started_at
+                continue
+            try:
+                item.ended_at = datetime.fromtimestamp(item.path.stat().st_mtime)
+            except OSError:
+                item.ended_at = item.started_at
+            if item.ended_at < item.started_at:
+                item.ended_at = item.started_at
 
 
 def list_dates(storage: Path, camera_id: str | None = None) -> list[str]:

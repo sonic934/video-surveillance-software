@@ -11,6 +11,8 @@ from collections.abc import Callable
 import cv2
 import numpy as np
 
+from nvr.mediaio import open_capture
+
 log = logging.getLogger(__name__)
 
 # TCP надёжнее UDP для большинства ONVIF-камер.
@@ -74,10 +76,7 @@ class StreamDecoder:
 
     def _open(self) -> cv2.VideoCapture | None:
         url = self.url
-        capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-        if not capture.isOpened():
-            capture.release()
-            capture = cv2.VideoCapture(url)
+        capture = open_capture(url)
         if not capture.isOpened():
             capture.release()
             return None

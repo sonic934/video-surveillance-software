@@ -189,8 +189,16 @@ def launch_replacer(new_file: Path, target: Path | None = None) -> Path:
     target = target or current_executable()
     script = Path(tempfile.gettempdir()) / f"onvifnvr-update-{os.getpid()}.cmd"
     write_replace_script(target, new_file, os.getpid(), script)
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen(["cmd.exe", "/c", str(script)], close_fds=True, creationflags=flags)
+    from nvr.winproc import hidden_kwargs
+
+    subprocess.Popen(
+        ["cmd.exe", "/c", str(script)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        **hidden_kwargs(),
+    )
     return script
 
 

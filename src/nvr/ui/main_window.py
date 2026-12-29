@@ -6,7 +6,6 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-import cv2
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -23,18 +22,23 @@ from PySide6.QtWidgets import (
 )
 
 from nvr.config import save_settings
+from nvr.mediaio import write_image
 from nvr.models import (
+    RECORD_CHANNELS,
+    RECORD_WHOLE,
     SPLIT_NONE,
     STREAM_AUTO,
     STREAM_MAIN,
     STREAM_SUB,
     AppSettings,
     Camera,
+    channel_record_mode,
 )
 from nvr.onvif.client import OnvifClient, OnvifError
 from nvr.recorder.recorder import RecorderService
 from nvr.streams.crop import crop_frame
 from nvr.streams.manager import StreamManager, channel_quality, needed_qualities
+from nvr.paths import default_snapshot_dir
 from nvr.recorder.storage import archive_usage_gb
 from nvr.sysinfo import cpu_percent, process_ram_mb
 from nvr.ui.camera_dialog import CameraDialog
@@ -55,6 +59,11 @@ STREAM_TOOLTIP = (
     "У двухлинзовой камеры обе половины берутся из одного потока, поэтому поток "
     "декодируется один раз. Если для половин выбраны разные потоки, открываются оба, "
     "и каждый поток всё равно декодируется только один раз."
+)
+RECORD_CPU_HINT = (
+    "Запись отдельных каналов обрезает кадр и перекодирует видео, поэтому процессор "
+    "нагружен сильнее, чем при записи всего кадра без перекодирования. "
+    "Дополнительный поток снижает нагрузку и размер архива."
 )
 
 
@@ -276,6 +285,7 @@ class MainWindow(QMainWindow):
         self.btn_snapshot = QPushButton("Снимок")
         self.btn_snapshot.setObjectName("ActionButton")
         self.btn_record = QPushButton("Запись")
+        self._record_mode_before_stop = "continuous"
         self.btn_record.setObjectName("ActionButton")
         self.btn_record.setCheckable(True)
         self.btn_snapshot.clicked.connect(self.take_snapshot)
@@ -334,7 +344,7 @@ class MainWindow(QMainWindow):
         self.devices.set_cameras(self.settings.cameras)
         self.grid.selected_key = self.selected_channel_key
         self._update_ptz_panel()
-        self.btn_record.setChecked(self.settings.recording.mode != "off")
+        self._sync_record_button()
 
     def _visible_channel_keys(self) -> set[str]:
         return {channel.key for channel in self.grid.visible_channels()}
@@ -397,9 +407,6 @@ class MainWindow(QMainWindow):
 
     def _render_camera_frame(self, camera: Camera, stream) -> None:
         now = datetime.now().timestamp()
-        recording = self.recorder.is_recording(camera.id)
-        if self.demo and camera.recording_mode == "continuous":
-            recording = True
         for channel in camera.channels():
             tile = self.grid.tile(channel.key)
             if tile is None:
@@ -412,6 +419,9 @@ class MainWindow(QMainWindow):
                 continue
             cropped = crop_frame(frame, channel.crop)
             tile.title = channel.name
+            recording = self.recorder.channel_is_recording(camera.id, channel.index)
+            if self.demo and channel_record_mode(camera, channel.index, self.settings.recording.mode) == "continuous":
+                recording = True
             tile.recording = recording
             tile.motion = self.motion_flags.get(channel.key, 0) > now
             tile.status = ""
@@ -639,28 +649,58 @@ class MainWindow(QMainWindow):
             quality = channel_quality(channel.stream or STREAM_AUTO, self.grid.enlarged_key == channel.key)
             frame = stream.latest_frame(quality) or stream.latest_frame()
         if frame is None:
-            QMessageBox.warning(self, S.SNAPSHOT, S.SNAPSHOT_FAIL)
+            reason = "Нет кадра выбранного канала"
+            log.warning("Снимок не сделан: %s", reason)
+            QMessageBox.warning(self, S.SNAPSHOT, f"{S.SNAPSHOT_FAIL}. {reason}.")
             return
         cropped = crop_frame(frame, channel.crop)
-        folder = Path(self.settings.snapshot_path or ".")
-        folder.mkdir(parents=True, exist_ok=True)
+        if cropped is None or getattr(cropped, "size", 0) == 0:
+            reason = "Не удалось вырезать кадр канала"
+            log.warning("Снимок не сделан: %s", reason)
+            QMessageBox.warning(self, S.SNAPSHOT, f"{S.SNAPSHOT_FAIL}. {reason}.")
+            return
+        folder = Path(self.settings.snapshot_path or default_snapshot_dir())
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in channel.name)
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in channel.name) or "camera"
         path = folder / f"{safe}_{stamp}.jpg"
-        ok = cv2.imwrite(str(path), cropped)
-        if ok:
-            self.statusBar().showMessage(f"{S.SNAPSHOT_SAVED}: {path}", 5000)
-        else:
-            QMessageBox.warning(self, S.SNAPSHOT, S.SNAPSHOT_FAIL)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            write_image(path, cropped)
+        except OSError as exc:
+            log.exception("Не удалось сохранить снимок %s", path)
+            QMessageBox.warning(self, S.SNAPSHOT, f"{S.SNAPSHOT_FAIL}. {exc}")
+            return
+        self.statusBar().showMessage(f"{S.SNAPSHOT_SAVED}: {path}", 6000)
 
     def toggle_record(self) -> None:
-        if self.btn_record.isChecked():
-            if self.settings.recording.mode == "off":
-                self.settings.recording.mode = "continuous"
-        else:
+        if self._recording_requested():
+            if self.settings.recording.mode != "off":
+                self._record_mode_before_stop = self.settings.recording.mode
             self.settings.recording.mode = "off"
+            self.recorder.force_stop = True
+        else:
+            restore = self._record_mode_before_stop if self._record_mode_before_stop != "off" else "continuous"
+            self.settings.recording.mode = restore
+            self.recorder.force_stop = False
         self._persist()
         self.recorder.sync(self.settings.cameras, self.settings.recording)
+        self._sync_record_button()
+        if self.stack.currentIndex() == 3:
+            self.settings_page.load(self.settings)
+
+    def _recording_requested(self) -> bool:
+        if self.recorder.force_stop:
+            return False
+        if self.settings.recording.mode != "off":
+            return True
+        return any(self.recorder.is_recording(camera.id) for camera in self.settings.cameras)
+
+    def _sync_record_button(self) -> None:
+        active = self._recording_requested() or any(
+            self.recorder.is_recording(camera.id) for camera in self.settings.cameras
+        )
+        self.btn_record.setChecked(active)
+        self.btn_record.setText("Остановить запись" if active else "Запись")
 
     def _persist(self) -> None:
         if self.demo:
@@ -669,8 +709,12 @@ class MainWindow(QMainWindow):
 
     def save_settings_page(self) -> None:
         self.settings_page.apply_to(self.settings)
+        self.recorder.force_stop = self.settings.recording.mode == "off"
+        if self.settings.recording.mode != "off":
+            self._record_mode_before_stop = self.settings.recording.mode
         self._persist()
         self.recorder.sync(self.settings.cameras, self.settings.recording)
+        self._sync_record_button()
         self.recorder.enforce_storage()
         self._apply_tile_flags()
         self._refresh_archive_usage(force=True)
@@ -680,8 +724,7 @@ class MainWindow(QMainWindow):
         self.lbl_cpu.setText(f"ЦП: {cpu_percent():.0f}%")
         self.lbl_ram.setText(f"ОЗУ: {process_ram_mb():.0f} МБ")
         self._refresh_archive_usage()
-        recording_any = any(self.recorder.is_recording(c.id) for c in self.settings.cameras)
-        self.btn_record.setChecked(recording_any or self.settings.recording.mode != "off")
+        self._sync_record_button()
 
     def _refresh_archive_usage(self, force: bool = False) -> None:
         now = datetime.now().timestamp()
@@ -697,9 +740,51 @@ class MainWindow(QMainWindow):
             self.settings_page.usage_label.setText(text)
 
     def _camera_recording_on(self, camera: Camera) -> bool:
+        if camera.records_per_channel():
+            return any(
+                channel_record_mode(camera, channel.index, self.settings.recording.mode) != "off"
+                for channel in camera.channels()
+            )
         if camera.recording_mode and camera.recording_mode != "inherit":
             return camera.recording_mode != "off"
         return self.settings.recording.mode != "off"
+
+    def _channel_recording_on(self, camera: Camera, index: int) -> bool:
+        if camera.records_per_channel():
+            return channel_record_mode(camera, index, self.settings.recording.mode) != "off"
+        return self._camera_recording_on(camera)
+
+    def _toggle_channel_record(self, camera: Camera, index: int) -> None:
+        if not camera.records_per_channel():
+            self._toggle_camera_record(camera)
+            return
+        modes = list(camera.channel_record_modes)
+        while len(modes) < len(camera.channels()):
+            modes.append("inherit")
+        if self._channel_recording_on(camera, index):
+            modes[index] = "off"
+        else:
+            modes[index] = "continuous"
+            self.recorder.force_stop = False
+        camera.channel_record_modes = modes
+        self._persist()
+        self.recorder.sync(self.settings.cameras, self.settings.recording)
+        self._sync_record_button()
+
+    def _set_record_layout(self, camera: Camera, layout: str) -> None:
+        camera.record_layout = layout if camera.split_mode != SPLIT_NONE else RECORD_WHOLE
+        self._persist()
+        self.recorder.sync(self.settings.cameras, self.settings.recording)
+        self._refresh_all()
+
+    def _set_channel_record_stream(self, camera: Camera, index: int, preference: str) -> None:
+        streams = list(camera.channel_record_streams)
+        while len(streams) <= index:
+            streams.append(STREAM_MAIN)
+        streams[index] = preference
+        camera.channel_record_streams = streams
+        self._persist()
+        self.recorder.sync(self.settings.cameras, self.settings.recording)
 
     def _set_channel_stream(self, camera: Camera, indexes: list[int], preference: str) -> None:
         streams = list(camera.channel_streams)
@@ -748,7 +833,16 @@ class MainWindow(QMainWindow):
         self._refresh_all()
 
     def _toggle_camera_record(self, camera: Camera) -> None:
-        if self._camera_recording_on(camera):
+        if camera.records_per_channel():
+            count = len(camera.channels())
+            if self._camera_recording_on(camera):
+                camera.channel_record_modes = ["off"] * count
+            else:
+                camera.channel_record_modes = ["inherit"] * count
+                if self.settings.recording.mode == "off" and camera.recording_mode in ("", "inherit", "off"):
+                    camera.recording_mode = "continuous"
+                self.recorder.force_stop = False
+        elif self._camera_recording_on(camera):
             camera.recording_mode = "off"
         elif self.settings.recording.mode == "off":
             camera.recording_mode = "continuous"
@@ -793,9 +887,13 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         snap = menu.addAction("Снимок")
         snap.triggered.connect(self.take_snapshot)
-        record_on = self._camera_recording_on(camera)
+        record_on = self._channel_recording_on(camera, channel.index)
         record = menu.addAction("Запись выкл" if record_on else "Запись вкл")
-        record.triggered.connect(lambda: self._toggle_camera_record(camera))
+        record.triggered.connect(lambda: self._toggle_channel_record(camera, channel.index))
+        if camera.split_mode != SPLIT_NONE:
+            self._add_record_layout_menu(menu, camera)
+            if camera.records_per_channel():
+                self._add_record_stream_menu(menu, camera, channel.index)
         enlarged = self.grid.enlarged_key == channel_key
         full = menu.addAction("Вернуть сетку" if enlarged else "Открыть на весь экран")
         full.triggered.connect(lambda: self._toggle_enlarge(channel_key) if enlarged else self._open_enlarged(channel_key))
@@ -827,9 +925,19 @@ class MainWindow(QMainWindow):
         if channel_key:
             snap = menu.addAction("Снимок")
             snap.triggered.connect(self.take_snapshot)
-        record_on = self._camera_recording_on(camera)
-        record = menu.addAction("Запись выкл" if record_on else "Запись вкл")
-        record.triggered.connect(lambda: self._toggle_camera_record(camera))
+        if channel_key and camera.records_per_channel():
+            _camera, channel = self.channel_by_key(channel_key)
+            index = channel.index if channel else 0
+            record_on = self._channel_recording_on(camera, index)
+            record = menu.addAction("Запись выкл" if record_on else "Запись вкл")
+            record.triggered.connect(lambda: self._toggle_channel_record(camera, index))
+            self._add_record_stream_menu(menu, camera, index)
+        else:
+            record_on = self._camera_recording_on(camera)
+            record = menu.addAction("Запись выкл" if record_on else "Запись вкл")
+            record.triggered.connect(lambda: self._toggle_camera_record(camera))
+        if camera.split_mode != SPLIT_NONE:
+            self._add_record_layout_menu(menu, camera)
         if channel_key:
             enlarged = self.grid.enlarged_key == channel_key
             full = menu.addAction("Вернуть сетку" if enlarged else "Открыть на весь экран")
@@ -837,6 +945,34 @@ class MainWindow(QMainWindow):
                 lambda: self._toggle_enlarge(channel_key) if enlarged else self._open_enlarged(channel_key)
             )
         menu.exec(global_pos)
+
+    def _add_record_layout_menu(self, menu: QMenu, camera: Camera) -> None:
+        layout_menu = menu.addMenu("Запись кадра")
+        layout_menu.setToolTip(RECORD_CPU_HINT)
+        whole = layout_menu.addAction("Весь кадр без перекодирования")
+        whole.setCheckable(True)
+        whole.setChecked(not camera.records_per_channel())
+        whole.setToolTip(RECORD_CPU_HINT)
+        whole.triggered.connect(lambda: self._set_record_layout(camera, RECORD_WHOLE))
+        channels = layout_menu.addAction("Отдельные каналы")
+        channels.setCheckable(True)
+        channels.setChecked(camera.records_per_channel())
+        channels.setToolTip(RECORD_CPU_HINT)
+        channels.triggered.connect(lambda: self._set_record_layout(camera, RECORD_CHANNELS))
+
+    def _add_record_stream_menu(self, menu: QMenu, camera: Camera, index: int) -> None:
+        stream_menu = menu.addMenu("Поток записи")
+        stream_menu.setToolTip(RECORD_CPU_HINT)
+        streams = list(camera.channel_record_streams)
+        current = streams[index] if index < len(streams) else STREAM_MAIN
+        for value, label in ((STREAM_MAIN, "Основной"), (STREAM_SUB, "Дополнительный")):
+            action = stream_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(current == value)
+            action.setToolTip(RECORD_CPU_HINT)
+            action.triggered.connect(
+                lambda _checked=False, pref=value: self._set_channel_record_stream(camera, index, pref)
+            )
 
     def _toggle_timestamp_overlay(self, checked: bool) -> None:
         self.settings.show_tile_timestamp = bool(checked)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from nvr.models import SPLIT_TOP_BOTTOM, Camera
 from nvr.recorder.ffmpeg import find_ffmpeg
+from nvr.winproc import hidden_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +69,14 @@ def _still_to_video(still: Path, dest: Path, size: str) -> None:
         "veryfast",
         str(dest),
     ]
-    subprocess.run(cmd, check=True)
+    subprocess.run(
+        cmd,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        **hidden_kwargs(),
+    )
 
 
 def ensure_demo_media(cache_dir: Path) -> dict[str, Path]:
@@ -100,6 +108,7 @@ def demo_cameras(cache_dir: Path) -> list[Camera]:
         channel_names=["Двор — верх", "Двор — низ"],
         ptz_supported=True,
         recording_mode="continuous",
+        record_layout="channels",
         manufacturer="Demo",
         model="DualLens",
     )

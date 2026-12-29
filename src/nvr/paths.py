@@ -29,7 +29,10 @@ def default_storage_dir() -> Path:
 
 
 def default_snapshot_dir() -> Path:
-    path = default_storage_dir() / "snapshots"
+    if sys.platform == "win32":
+        path = Path.home() / "Pictures" / "OnvifNvr"
+    else:
+        path = Path.home() / "Pictures" / "onvif-nvr"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

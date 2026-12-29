@@ -128,6 +128,19 @@ def test_archive_catalog(tmp_path):
     assert len(items) == 1
     assert items[0].started_at.hour == 10
     assert "2026-12-29" in list_dates(tmp_path, camera_id="abc123")
+    later = folder / "abc123_20261229_102000.mkv"
+    later.write_bytes(b"video2")
+    items = list_recordings(tmp_path, camera_id="abc123", date_key="2026-12-29")
+    assert items[0].ended_at == items[1].started_at
+    top = folder / "abc123_ch0_20261229_103000.mkv"
+    bottom = folder / "abc123_ch1_20261229_103000.mkv"
+    top.write_bytes(b"top")
+    bottom.write_bytes(b"bottom")
+    channel_items = list_recordings(tmp_path, camera_id="abc123", date_key="2026-12-29")
+    indexes = {item.path.name: item.channel_index for item in channel_items}
+    assert indexes[top.name] == 0
+    assert indexes[bottom.name] == 1
+    assert indexes[rec.name] is None
 
 
 def test_record_command_copy():

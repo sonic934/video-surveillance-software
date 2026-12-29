@@ -1,4 +1,4 @@
-"""Запись RTSP на диск сегментами через FFmpeg (remux без перекодирования)."""
+"""Запись на диск: весь кадр без перекодирования или отдельные каналы."""
 
 from __future__ import annotations
 
@@ -6,51 +6,144 @@ import logging
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from nvr.archive.catalog import camera_dir
-from nvr.models import Camera, RecordingSettings, VirtualChannel
-from nvr.recorder.ffmpeg import build_record_command, find_ffmpeg
+from nvr.models import (
+    RECORD_CHANNELS,
+    Camera,
+    CropRect,
+    RecordingSettings,
+    VirtualChannel,
+    channel_record_mode,
+    channel_record_stream,
+    record_stream_url,
+)
+from nvr.recorder.ffmpeg import (
+    build_channel_record_command,
+    build_record_command,
+    find_ffmpeg,
+    select_encode_ffmpeg,
+)
 from nvr.recorder.motion import MotionDetector
 from nvr.recorder.storage import EMERGENCY_FREE_GB, cleanup_storage, free_gb
+from nvr.winproc import hidden_kwargs
 
 log = logging.getLogger(__name__)
 
 
-class CameraRecorder:
-    def __init__(self, camera: Camera, settings: RecordingSettings) -> None:
+@dataclass
+class RecordTarget:
+    key: str
+    camera_id: str
+    channel_index: int | None
+    name: str
+    url: str
+    crop: CropRect | None
+    encode: bool
+    mode: str
+
+
+def plan_recordings(camera: Camera, settings: RecordingSettings) -> list[RecordTarget]:
+    """Какие файлы должна писать камера при текущих настройках."""
+    if not camera.enabled:
+        return []
+    if camera.records_per_channel():
+        targets: list[RecordTarget] = []
+        for channel in camera.channels():
+            mode = channel_record_mode(camera, channel.index, settings.mode)
+            if mode == "off":
+                continue
+            url = record_stream_url(camera, channel_record_stream(camera, channel.index))
+            if not url:
+                continue
+            targets.append(
+                RecordTarget(
+                    key=f"{camera.id}:{channel.index}",
+                    camera_id=camera.id,
+                    channel_index=channel.index,
+                    name=channel.name,
+                    url=url,
+                    crop=channel.crop,
+                    encode=True,
+                    mode=mode,
+                )
+            )
+        return targets
+    mode = camera.recording_mode if camera.recording_mode and camera.recording_mode != "inherit" else settings.mode
+    if mode == "off":
+        return []
+    url = camera.main_rtsp or camera.sub_rtsp
+    if not url:
+        return []
+    return [
+        RecordTarget(
+            key=camera.id,
+            camera_id=camera.id,
+            channel_index=None,
+            name=camera.name,
+            url=url,
+            crop=None,
+            encode=False,
+            mode=mode or "off",
+        )
+    ]
+
+
+class RecordJob:
+    def __init__(self, camera: Camera, settings: RecordingSettings, target: RecordTarget) -> None:
         self.camera = camera
         self.settings = settings
+        self.target = target
         self.process: subprocess.Popen | None = None
-        self.mode = self._effective_mode()
+        self.mode = target.mode
         self.motion_until = 0.0
         self.recording = False
         self.last_error = ""
         self._retry_after = 0.0
+        self._backoff = 8.0
+        self._started_at = 0.0
+        self._want_recording = False
+        self._pending_start = False
+        self._stderr_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self.detectors: dict[str, MotionDetector] = {}
+        self.encoder = "libx264"
+        self.encode_ffmpeg = ""
         self._ensure_detectors()
 
-    def _effective_mode(self) -> str:
-        if self.camera.recording_mode and self.camera.recording_mode != "inherit":
-            return self.camera.recording_mode
-        return self.settings.mode
-
     def _ensure_detectors(self) -> None:
-        for channel in self.camera.channels():
+        channels = self._motion_channels()
+        for channel in channels:
             if channel.key not in self.detectors:
                 self.detectors[channel.key] = MotionDetector(
                     threshold=self.settings.motion_threshold,
                     min_area=self.settings.motion_min_area,
                 )
 
-    def update_settings(self, camera: Camera, settings: RecordingSettings) -> None:
+    def _motion_channels(self) -> list[VirtualChannel]:
+        channels = self.camera.channels()
+        if self.target.channel_index is None:
+            return channels
+        return [channel for channel in channels if channel.index == self.target.channel_index]
+
+    def update(self, camera: Camera, settings: RecordingSettings, target: RecordTarget) -> None:
+        changed = (
+            self.target.url != target.url
+            or self.target.encode != target.encode
+            or self.target.crop != target.crop
+            or self.target.channel_index != target.channel_index
+        )
         self.camera = camera
         self.settings = settings
-        self.mode = self._effective_mode()
+        self.target = target
+        self.mode = target.mode
         self.detectors.clear()
         self._ensure_detectors()
+        if changed and self.recording:
+            self.stop()
 
     def storage_root(self) -> Path:
         return Path(self.settings.storage_path)
@@ -63,7 +156,10 @@ class CameraRecorder:
 
     def start_continuous_if_needed(self) -> None:
         if self.mode in ("continuous", "both"):
+            self._want_recording = True
             self.start()
+        else:
+            self._want_recording = False
 
     def start(self) -> None:
         with self._lock:
@@ -74,43 +170,71 @@ class CameraRecorder:
                 return
             if free_gb(self.storage_root()) < EMERGENCY_FREE_GB:
                 self.last_error = "Мало места на диске"
-                log.warning("Запись %s не запущена: свободно меньше %.0f ГБ", self.camera.name, EMERGENCY_FREE_GB)
+                log.warning("Запись %s не запущена: свободно меньше %.0f ГБ", self.target.name, EMERGENCY_FREE_GB)
                 return
-            url = self.camera.main_rtsp or self.camera.sub_rtsp
-            if not url:
+            if not self.target.url:
                 self.last_error = "Нет RTSP URL"
                 return
             try:
-                ffmpeg = find_ffmpeg()
+                if self.target.encode:
+                    ffmpeg, encoder = select_encode_ffmpeg()
+                    self.encode_ffmpeg = ffmpeg
+                    self.encoder = encoder
+                else:
+                    ffmpeg = find_ffmpeg()
             except FileNotFoundError as exc:
                 self.last_error = str(exc)
                 log.error("%s", exc)
                 return
             directory = self.output_dir()
             ext = "mp4" if self.settings.container == "mp4" else "mkv"
-            pattern = str(directory / f"{self.camera.id}_%Y%m%d_%H%M%S.{ext}")
-            command = build_record_command(
-                ffmpeg,
-                url,
-                pattern,
-                segment_seconds=max(1, int(self.settings.segment_minutes) * 60),
-                container=self.settings.container,
-            )
+            if self.target.channel_index is None:
+                pattern = str(directory / f"{self.camera.id}_%Y%m%d_%H%M%S.{ext}")
+                command = build_record_command(
+                    ffmpeg,
+                    self.target.url,
+                    pattern,
+                    segment_seconds=max(1, int(self.settings.segment_minutes) * 60),
+                    container=self.settings.container,
+                )
+            else:
+                pattern = str(directory / f"{self.camera.id}_ch{self.target.channel_index}_%Y%m%d_%H%M%S.{ext}")
+                command = build_channel_record_command(
+                    ffmpeg,
+                    self.target.url,
+                    pattern,
+                    segment_seconds=max(1, int(self.settings.segment_minutes) * 60),
+                    crop=self.target.crop or CropRect(),
+                    encoder=self.encoder,
+                    container=self.settings.container,
+                )
             try:
                 self.process = subprocess.Popen(
                     command,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
+                    **hidden_kwargs(),
                 )
                 self.recording = True
+                self._started_at = time.time()
                 self.last_error = ""
-                log.info("Запись %s: %s", self.camera.name, " ".join(command))
+                self._stderr_thread = threading.Thread(
+                    target=self._drain_stderr,
+                    args=(self.process,),
+                    name=f"ffmpeg-log-{self.target.key}",
+                    daemon=True,
+                )
+                self._stderr_thread.start()
+                log.info("Запись %s: %s", self.target.name, " ".join(command))
             except OSError as exc:
                 self.last_error = str(exc)
                 self.recording = False
-                log.exception("Не удалось запустить запись %s", self.camera.name)
+                log.exception("Не удалось запустить запись %s", self.target.name)
 
     def stop(self) -> None:
+        self._want_recording = False
+        self._pending_start = False
         with self._lock:
             proc = self.process
             self.process = None
@@ -118,43 +242,94 @@ class CameraRecorder:
         if not proc:
             return
         try:
-            proc.terminate()
+            if proc.poll() is None and proc.stdin:
+                try:
+                    proc.stdin.write(b"q\n")
+                    proc.stdin.flush()
+                except OSError:
+                    pass
             try:
                 proc.wait(timeout=4)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
         except OSError:
-            log.exception("Ошибка остановки записи %s", self.camera.name)
+            log.exception("Ошибка остановки записи %s", self.target.name)
+        finally:
+            if proc.stdin:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
 
     def poll(self) -> None:
         with self._lock:
             proc = self.process
         if proc and proc.poll() is not None:
-            err = ""
-            try:
-                err = (proc.stderr.read() or b"").decode("utf-8", errors="replace")[-500:]
-            except Exception:
-                pass
-            self.last_error = err or f"FFmpeg завершился с кодом {proc.returncode}"
-            log.warning("Запись %s остановилась: %s", self.camera.name, self.last_error)
+            err = self.last_error or f"FFmpeg завершился с кодом {proc.returncode}"
+            ran_for = time.time() - self._started_at if self._started_at else 0.0
+            if ran_for < 15:
+                self._backoff = min(60.0, max(8.0, self._backoff * 2))
+            else:
+                self._backoff = 8.0
+            log.warning(
+                "Запись %s остановилась через %.1f с, повтор через %.0f с: %s",
+                self.target.name,
+                ran_for,
+                self._backoff,
+                err,
+            )
             with self._lock:
                 self.process = None
                 self.recording = False
-                self._retry_after = time.time() + 8.0
-            if self.mode in ("continuous", "both"):
-                self.start()
+                self._retry_after = time.time() + self._backoff
+            if self.target.encode and self.encoder != "libx264" and ran_for < 8:
+                log.warning("Аппаратный кодировщик %s не удержал запись, дальше libx264", self.encoder)
+                from nvr.recorder import ffmpeg as ffmpeg_mod
+
+                ffmpeg_mod._ENCODER_CACHE["choice"] = (self.encode_ffmpeg or find_ffmpeg(), "libx264")
+                self.encoder = "libx264"
+                self._retry_after = time.time() + 1
+        if (
+            self._want_recording
+            and self.mode in ("continuous", "both")
+            and self.process is None
+            and time.time() >= self._retry_after
+        ):
+            self.start()
         if self.mode in ("motion", "both") and self.recording and self.mode != "both":
             if time.time() > self.motion_until:
                 self.stop()
 
+    def _drain_stderr(self, proc: subprocess.Popen) -> None:
+        stream = proc.stderr
+        if stream is None:
+            return
+        try:
+            for raw in iter(stream.readline, b""):
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self.last_error = line[-500:]
+                    log.warning("FFmpeg %s: %s", self.target.name, line)
+        except Exception:
+            log.debug("Чтение stderr FFmpeg %s прервано", self.target.name, exc_info=True)
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
     def on_frame(self, frame) -> list[str]:
-        """Обрабатывает кадр целиком, детекция — по каждому виртуальному каналу."""
+        """Детекция движения по области этого задания записи."""
         fired: list[str] = []
         self._ensure_detectors()
         if self.mode not in ("motion", "both"):
             return fired
-        channels: list[VirtualChannel] = self.camera.channels()
-        for channel in channels:
+        for channel in self._motion_channels():
             detector = self.detectors[channel.key]
             if detector.update(frame, channel.crop):
                 fired.append(channel.key)
@@ -168,10 +343,11 @@ class CameraRecorder:
 class RecorderService:
     def __init__(self, settings: RecordingSettings) -> None:
         self.settings = settings
-        self.recorders: dict[str, CameraRecorder] = {}
+        self.jobs: dict[str, RecordJob] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.disk_blocked = False
+        self.force_stop = False
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -182,46 +358,61 @@ class RecorderService:
 
     def shutdown(self) -> None:
         self._stop.set()
-        for recorder in list(self.recorders.values()):
-            recorder.stop()
+        for job in list(self.jobs.values()):
+            job.stop()
         if self._thread:
             self._thread.join(timeout=3)
 
     def sync(self, cameras: list[Camera], settings: RecordingSettings) -> None:
         self.settings = settings
-        wanted = {c.id: c for c in cameras if c.enabled}
-        for camera_id in list(self.recorders):
-            if camera_id not in wanted:
-                self.recorders[camera_id].stop()
-                del self.recorders[camera_id]
-        for camera in wanted.values():
-            recorder = self.recorders.get(camera.id)
-            if recorder is None:
-                recorder = CameraRecorder(camera, settings)
-                self.recorders[camera.id] = recorder
+        wanted: dict[str, tuple[Camera, RecordTarget]] = {}
+        for camera in cameras:
+            if not camera.enabled:
+                continue
+            for target in plan_recordings(camera, settings):
+                wanted[target.key] = (camera, target)
+        for key in list(self.jobs):
+            if key not in wanted:
+                self.jobs[key].stop()
+                del self.jobs[key]
+        for key, (camera, target) in wanted.items():
+            job = self.jobs.get(key)
+            if job is None:
+                job = RecordJob(camera, settings, target)
+                self.jobs[key] = job
             else:
-                recorder.update_settings(camera, settings)
-            if recorder.mode == "off" or self.disk_blocked:
-                recorder.stop()
+                job.update(camera, settings, target)
+            if self.force_stop or self.disk_blocked or target.mode == "off":
+                job.stop()
             else:
-                recorder.start_continuous_if_needed()
+                job.start_continuous_if_needed()
 
     def on_frame(self, camera_id: str, frame) -> list[str]:
-        recorder = self.recorders.get(camera_id)
-        if not recorder:
-            return []
-        return recorder.on_frame(frame)
+        fired: list[str] = []
+        for job in list(self.jobs.values()):
+            if job.target.camera_id != camera_id:
+                continue
+            for key in job.on_frame(frame):
+                if key not in fired:
+                    fired.append(key)
+        return fired
 
     def is_recording(self, camera_id: str) -> bool:
-        recorder = self.recorders.get(camera_id)
-        return bool(recorder and recorder.recording)
+        return any(job.recording for job in self.jobs.values() if job.target.camera_id == camera_id)
+
+    def channel_is_recording(self, camera_id: str, channel_index: int) -> bool:
+        channel_job = self.jobs.get(f"{camera_id}:{channel_index}")
+        if channel_job is not None:
+            return channel_job.recording
+        whole = self.jobs.get(camera_id)
+        return bool(whole and whole.recording)
 
     def _loop(self) -> None:
         last_cleanup = 0.0
         while not self._stop.is_set():
-            for recorder in list(self.recorders.values()):
+            for job in list(self.jobs.values()):
                 try:
-                    recorder.poll()
+                    job.poll()
                 except Exception:
                     log.exception("Ошибка обслуживания записи")
             now = time.time()
@@ -246,12 +437,12 @@ class RecorderService:
             if not self.disk_blocked:
                 log.warning("Свободно %.2f ГБ, запись остановлена до освобождения места", free)
             self.disk_blocked = True
-            for recorder in list(self.recorders.values()):
-                recorder.stop()
+            for job in list(self.jobs.values()):
+                job.stop()
             return
         if self.disk_blocked:
             log.info("Свободное место восстановлено, запись продолжается")
             self.disk_blocked = False
-            for recorder in list(self.recorders.values()):
-                if recorder.mode != "off":
-                    recorder.start_continuous_if_needed()
+            for job in list(self.jobs.values()):
+                if job.mode != "off":
+                    job.start_continuous_if_needed()

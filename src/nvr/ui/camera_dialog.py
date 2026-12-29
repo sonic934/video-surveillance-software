@@ -20,10 +20,14 @@ from PySide6.QtWidgets import (
 )
 
 from nvr.models import (
+    RECORD_CHANNELS,
+    RECORD_WHOLE,
     SPLIT_CUSTOM,
     SPLIT_LEFT_RIGHT,
     SPLIT_NONE,
     SPLIT_TOP_BOTTOM,
+    STREAM_MAIN,
+    STREAM_SUB,
     Camera,
     CropRect,
 )
@@ -34,7 +38,7 @@ class CameraDialog(QDialog):
     def __init__(self, camera: Camera | None = None, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Камера")
-        self.resize(560, 640)
+        self.resize(640, 760)
         self.camera = camera or Camera()
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -66,7 +70,23 @@ class CameraDialog(QDialog):
         form.addRow("RTSP основной (необяз.)", self.main_rtsp)
         form.addRow("RTSP доп. (необяз.)", self.sub_rtsp)
         form.addRow("Запись", self.recording)
+        self.record_layout = QComboBox()
+        self.record_layout.addItem("Весь кадр без перекодирования", RECORD_WHOLE)
+        self.record_layout.addItem("Отдельные каналы", RECORD_CHANNELS)
+        layout_value = self.camera.record_layout
+        if self.camera.split_mode != SPLIT_NONE and layout_value not in (RECORD_WHOLE, RECORD_CHANNELS):
+            layout_value = RECORD_CHANNELS
+        self.record_layout.setCurrentIndex(max(0, self.record_layout.findData(layout_value)))
+        form.addRow("Как писать кадр", self.record_layout)
         layout.addLayout(form)
+        self.record_hint = QLabel(
+            "Запись всего кадра копирует поток без перекодирования и почти не нагружает процессор. "
+            "Отдельные каналы обрезают кадр и перекодируют видео: можно писать только верх, только низ или оба файла, "
+            "но нагрузка выше. Аппаратный кодировщик используется, если он есть, иначе libx264. "
+            "Дополнительный поток для записи канала снижает нагрузку и размер архива, качество будет ниже."
+        )
+        self.record_hint.setWordWrap(True)
+        layout.addWidget(self.record_hint)
 
         layout.addWidget(QLabel("Двухлинзовая камера: один поток, кадр с двух объективов."))
         split_form = QFormLayout()
@@ -96,7 +116,13 @@ class CameraDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self._load_crops()
+        self.channel_records = QTableWidget(0, 3)
+        self.channel_records.setHorizontalHeaderLabels(["Канал", "Запись канала", "Поток записи"])
+        self.channel_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.channel_records.setMinimumHeight(110)
+        layout.addWidget(self.channel_records)
         self.split.currentIndexChanged.connect(self._toggle_crops)
+        self.record_layout.currentIndexChanged.connect(self._toggle_channel_records)
         self._toggle_crops()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -109,6 +135,52 @@ class CameraDialog(QDialog):
     def _toggle_crops(self) -> None:
         custom = self.split.currentData() == SPLIT_CUSTOM
         self.crops.setEnabled(custom)
+        split = self.split.currentData() != SPLIT_NONE
+        self.record_layout.setEnabled(split)
+        if not split:
+            self.record_layout.setCurrentIndex(max(0, self.record_layout.findData(RECORD_WHOLE)))
+        elif self.camera.split_mode == SPLIT_NONE and self.record_layout.currentData() == RECORD_WHOLE:
+            self.record_layout.setCurrentIndex(max(0, self.record_layout.findData(RECORD_CHANNELS)))
+        self._reload_channel_records()
+        self._toggle_channel_records()
+
+    def _toggle_channel_records(self) -> None:
+        enabled = self.split.currentData() != SPLIT_NONE and self.record_layout.currentData() == RECORD_CHANNELS
+        self.channel_records.setEnabled(enabled)
+        self.record_hint.setVisible(self.split.currentData() != SPLIT_NONE)
+
+    def _reload_channel_records(self) -> None:
+        preview = Camera(
+            id=self.camera.id,
+            name=self.name.text().strip() or self.camera.name,
+            split_mode=str(self.split.currentData()),
+            custom_crops=self._read_crops() if self.split.currentData() == SPLIT_CUSTOM else list(self.camera.custom_crops),
+            channel_names=list(self.camera.channel_names),
+        )
+        channels = preview.channels() if preview.split_mode != SPLIT_NONE else []
+        self.channel_records.setRowCount(0)
+        modes = list(self.camera.channel_record_modes)
+        streams = list(self.camera.channel_record_streams)
+        for channel in channels:
+            row = self.channel_records.rowCount()
+            self.channel_records.insertRow(row)
+            name_item = QTableWidgetItem(channel.name)
+            self.channel_records.setItem(row, 0, name_item)
+            mode = QComboBox()
+            mode.addItem("Как у камеры", "inherit")
+            mode.addItem(S.RECORD_OFF, "off")
+            mode.addItem(S.RECORD_CONTINUOUS, "continuous")
+            mode.addItem(S.RECORD_MOTION, "motion")
+            mode.addItem(S.RECORD_BOTH, "both")
+            current_mode = modes[channel.index] if channel.index < len(modes) else "inherit"
+            mode.setCurrentIndex(max(0, mode.findData(current_mode)))
+            self.channel_records.setCellWidget(row, 1, mode)
+            stream = QComboBox()
+            stream.addItem("Основной", STREAM_MAIN)
+            stream.addItem("Дополнительный", STREAM_SUB)
+            current_stream = streams[channel.index] if channel.index < len(streams) else STREAM_MAIN
+            stream.setCurrentIndex(max(0, stream.findData(current_stream)))
+            self.channel_records.setCellWidget(row, 2, stream)
 
     def _load_crops(self) -> None:
         crops = self.camera.custom_crops or []
@@ -144,8 +216,32 @@ class CameraDialog(QDialog):
         camera.sub_rtsp = self.sub_rtsp.text().strip()
         camera.recording_mode = str(self.recording.currentData())
         camera.split_mode = str(self.split.currentData())
-        crops: list[CropRect] = []
+        crops = self._read_crops()
+        camera.custom_crops = crops
+        if camera.split_mode == SPLIT_NONE:
+            camera.record_layout = RECORD_WHOLE
+        else:
+            camera.record_layout = str(self.record_layout.currentData() or RECORD_CHANNELS)
         names: list[str] = []
+        modes: list[str] = []
+        streams: list[str] = []
+        for row in range(self.channel_records.rowCount()):
+            item = self.channel_records.item(row, 0)
+            names.append(item.text().strip() if item else "")
+            mode = self.channel_records.cellWidget(row, 1)
+            stream = self.channel_records.cellWidget(row, 2)
+            modes.append(str(mode.currentData()) if isinstance(mode, QComboBox) else "inherit")
+            streams.append(str(stream.currentData()) if isinstance(stream, QComboBox) else STREAM_MAIN)
+        if camera.split_mode == SPLIT_CUSTOM and crops:
+            names = [crop.name for crop in crops]
+        if camera.split_mode != SPLIT_NONE:
+            camera.channel_names = names
+            camera.channel_record_modes = modes
+            camera.channel_record_streams = streams
+        return camera
+
+    def _read_crops(self) -> list[CropRect]:
+        crops: list[CropRect] = []
         for row in range(self.crops.rowCount()):
             def cell(col: int) -> str:
                 item = self.crops.item(row, col)
@@ -162,8 +258,4 @@ class CameraDialog(QDialog):
             except ValueError:
                 continue
             crops.append(crop)
-            names.append(crop.name)
-        camera.custom_crops = crops
-        if camera.split_mode == SPLIT_CUSTOM:
-            camera.channel_names = names
-        return camera
+        return crops

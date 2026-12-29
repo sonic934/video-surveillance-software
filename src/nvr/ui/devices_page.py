@@ -72,7 +72,7 @@ class DevicesPage(QWidget):
                 camera.main_rtsp or "—",
                 "да" if camera.ptz_supported else "нет",
                 SPLIT_LABELS.get(camera.split_mode, camera.split_mode),
-                camera.recording_mode,
+                "каналы" if camera.records_per_channel() else camera.recording_mode,
             ]
             for col, value in enumerate(values):
                 self.table.setItem(row, col, QTableWidgetItem(value))

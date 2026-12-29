@@ -11,10 +11,12 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -27,14 +29,25 @@ from nvr.ui import strings as S
 from nvr.update import GITHUB_OWNER, GITHUB_REPO
 
 
+def _hint(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet("color: #9aa3b2;")
+    return label
+
+
 class SettingsPage(QWidget):
     checkUpdatesRequested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Параметры записи и хранения"))
-        form = QFormLayout()
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+
         self.mode = QComboBox()
         self.mode.addItem(S.RECORD_OFF, "off")
         self.mode.addItem(S.RECORD_CONTINUOUS, "continuous")
@@ -43,6 +56,25 @@ class SettingsPage(QWidget):
         self.segment = QSpinBox()
         self.segment.setRange(1, 60)
         self.segment.setSuffix(" мин")
+        self.container = QComboBox()
+        self.container.addItem("MKV (рекомендуется)", "mkv")
+        self.container.addItem("MP4", "mp4")
+        record_box = QGroupBox("Запись")
+        record_form = QFormLayout(record_box)
+        record_form.addRow("Режим записи", self.mode)
+        record_form.addRow("Длина сегмента", self.segment)
+        record_form.addRow("Контейнер", self.container)
+        record_form.addRow(
+            _hint(
+                "Кнопка «Запись» на экране просмотра включает постоянную запись и ставит здесь режим «Постоянная». "
+                "«Остановить запись» выключает запись и ставит режим «Выкл». "
+                "У двухлинзовой камеры запись каждого канала задаётся в карточке камеры. "
+                "Отдельные каналы обрезаются и перекодируются, поэтому процессор нагружен сильнее, "
+                "чем при записи всего кадра без перекодирования. Дополнительный поток снижает нагрузку и размер архива."
+            )
+        )
+        layout.addWidget(record_box)
+
         self.storage = QLineEdit()
         browse = QPushButton("Обзор…")
         browse.clicked.connect(self._browse_storage)
@@ -58,61 +90,77 @@ class SettingsPage(QWidget):
         self.retention.setRange(0, 365)
         self.retention.setSuffix(" дн.")
         self.retention.setSpecialValueText("без ограничения")
-        self.storage_hint = QLabel(
-            "Если архив превышает квоту, удаляются самые старые записи всех камер. "
-            "Срок хранения — дополнительное ограничение и может быть выключен. "
-            f"Если на диске остаётся меньше {EMERGENCY_FREE_GB:.0f} ГБ, запись останавливается "
-            "и старые файлы удаляются, чтобы диск не заполнился полностью."
+        storage_box = QGroupBox("Хранение")
+        storage_form = QFormLayout(storage_box)
+        storage_form.addRow("Папка архива", storage_row)
+        storage_form.addRow("Максимальный объём архива", self.quota)
+        storage_form.addRow("Занято архивом", self.usage_label)
+        storage_form.addRow("Срок хранения", self.retention)
+        storage_form.addRow(
+            _hint(
+                "Когда папка записей превышает квоту, удаляются самые старые сегменты всех камер. "
+                "Срок хранения — дополнительное ограничение, его можно выключить. "
+                f"Если на диске остаётся меньше {EMERGENCY_FREE_GB:.0f} ГБ, запись останавливается "
+                "и старые файлы удаляются, чтобы диск не заполнился полностью."
+            )
         )
-        self.storage_hint.setWordWrap(True)
-        self.storage_hint.setStyleSheet("color: #9aa3b2;")
-        self.container = QComboBox()
-        self.container.addItem("MKV (рекомендуется)", "mkv")
-        self.container.addItem("MP4", "mp4")
+        layout.addWidget(storage_box)
+
         self.threshold = QDoubleSpinBox()
         self.threshold.setRange(1, 80)
         self.post = QSpinBox()
         self.post.setRange(3, 180)
         self.post.setSuffix(" с")
+        motion_box = QGroupBox("Детекция движения")
+        motion_form = QFormLayout(motion_box)
+        motion_form.addRow("Порог движения", self.threshold)
+        motion_form.addRow("Дозапись после движения", self.post)
+        motion_form.addRow(_hint("Порог сравнивает соседние кадры. Дозапись продолжает файл после окончания движения."))
+        layout.addWidget(motion_box)
+
         self.snapshots = QLineEdit()
         snap_browse = QPushButton("Обзор…")
         snap_browse.clicked.connect(self._browse_snap)
         snap_row = QHBoxLayout()
         snap_row.addWidget(self.snapshots)
         snap_row.addWidget(snap_browse)
+        snap_box = QGroupBox("Снимки")
+        snap_form = QFormLayout(snap_box)
+        snap_form.addRow("Папка снимков", snap_row)
+        snap_form.addRow(_hint("Снимок сохраняет выбранный канал, в том числе половину двухлинзовой камеры."))
+        layout.addWidget(snap_box)
+
         self.auto_connect = QCheckBox("Подключать камеры при запуске")
-        self.check_updates = QCheckBox("Проверять обновления при запуске")
         self.show_timestamp = QCheckBox("Показывать время поверх видео")
         self.show_timestamp.setToolTip(
             "Многие камеры сами рисуют дату и время на кадре. "
             "Оставьте выключенным, чтобы наша метка не перекрывала метку камеры."
         )
+        view_box = QGroupBox("Просмотр")
+        view_layout = QVBoxLayout(view_box)
+        view_layout.addWidget(self.auto_connect)
+        view_layout.addWidget(self.show_timestamp)
+        view_layout.addWidget(_hint("Метка времени программы выключена, если камера уже рисует свою."))
+        layout.addWidget(view_box)
+
+        self.check_updates = QCheckBox("Проверять обновления при запуске")
         self.version_label = QLabel(f"Версия {__version__}")
         self.repo_label = QLabel(f"Обновления: github.com/{GITHUB_OWNER}/{GITHUB_REPO}")
         self.btn_check_updates = QPushButton("Проверить обновления")
         self.btn_check_updates.clicked.connect(self.checkUpdatesRequested.emit)
-        form.addRow("Режим записи", self.mode)
-        form.addRow("Длина сегмента", self.segment)
-        form.addRow("Папка архива", storage_row)
-        form.addRow("Максимальный объём архива", self.quota)
-        form.addRow("Занято архивом", self.usage_label)
-        form.addRow("Срок хранения", self.retention)
-        form.addRow("Контейнер", self.container)
-        form.addRow("Порог движения", self.threshold)
-        form.addRow("Дозапись после движения", self.post)
-        form.addRow("Папка снимков", snap_row)
-        form.addRow("", self.auto_connect)
-        form.addRow("", self.check_updates)
-        form.addRow("", self.show_timestamp)
-        layout.addLayout(form)
-        layout.addWidget(self.storage_hint)
+        update_box = QGroupBox("Обновления")
+        update_layout = QVBoxLayout(update_box)
+        update_layout.addWidget(self.check_updates)
+        update_layout.addWidget(self.version_label)
+        update_layout.addWidget(self.repo_label)
+        update_layout.addWidget(self.btn_check_updates)
+        layout.addWidget(update_box)
+
         self.btn_save = QPushButton(S.SAVE)
         layout.addWidget(self.btn_save)
-        layout.addWidget(QLabel("О программе"))
-        layout.addWidget(self.version_label)
-        layout.addWidget(self.repo_label)
-        layout.addWidget(self.btn_check_updates)
         layout.addStretch(1)
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
 
     def load(self, settings: AppSettings) -> None:
         rec = settings.recording
