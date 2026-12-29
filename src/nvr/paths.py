@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 def app_data_dir() -> Path:
+    """Каталог настроек. Для onefile это %APPDATA%\\OnvifNvr, не временная папка распаковки."""
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         path = Path(base) / "OnvifNvr"

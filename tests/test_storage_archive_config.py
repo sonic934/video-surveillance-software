@@ -18,6 +18,19 @@ def test_password_roundtrip(tmp_path, monkeypatch):
     assert decrypt_secret(secret) == "camera-pass"
 
 
+def test_user_data_stays_out_of_bundle_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from nvr.paths import app_data_dir, default_storage_dir, log_file
+
+    data = app_data_dir()
+    assert data == tmp_path / "cfg" / "onvif-nvr"
+    assert log_file().parent == data
+    assert default_storage_dir().name in {"onvif-nvr", "OnvifNvr"}
+    bundle = tmp_path / "mei-extract"
+    bundle.mkdir()
+    assert bundle not in data.parents and data != bundle
+
+
 def test_fresh_settings_have_no_cameras(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     loaded = load_settings(tmp_path / "missing-settings.json")

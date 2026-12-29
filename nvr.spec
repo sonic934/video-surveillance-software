@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Windows/Linux onedir build. Keep only Qt Widgets, one ffmpeg, and runtime libs."""
+"""Windows onefile build. Keep only Qt Widgets, one ffmpeg, and runtime libs."""
 
 import shutil
 from pathlib import Path
@@ -192,25 +192,48 @@ a.binaries = [entry for entry in a.binaries if _keep(entry[0])]
 a.datas = [entry for entry in a.datas if _keep(entry[0])]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+# UPX is safe for the bootloader and ordinary libraries. Qt plugins and the
+# Python/MSVC runtimes are left uncompressed: packed copies of those often fail to load.
+_UPX_EXCLUDE = [
+    "python3.dll",
+    "python312.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "Qt6Core.dll",
+    "Qt6Gui.dll",
+    "Qt6Widgets.dll",
+    "Qt6Network.dll",
+    "pyside6.abi3.dll",
+    "shiboken6.abi3.dll",
+    "qwindows.dll",
+    "qdirect2d.dll",
+    "qminimal.dll",
+    "qoffscreen.dll",
+    "qmodernwindowsstyle.dll",
+    "qjpeg.dll",
+    "qico.dll",
+    "qgif.dll",
+    "qicns.dll",
+]
+
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
     [],
-    exclude_binaries=True,
     name="OnvifNvr",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=False,
+    upx=True,
+    upx_exclude=_UPX_EXCLUDE,
     console=False,
     disable_windowed_traceback=False,
-)
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    strip=False,
-    upx=False,
-    name="OnvifNvr",
+    icon=str(root / "resources" / "onvifnvr.ico"),
 )
