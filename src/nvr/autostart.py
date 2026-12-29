@@ -27,10 +27,15 @@ def is_enabled() -> bool:
     import winreg
 
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            value, _kind = winreg.QueryValueEx(key, VALUE_NAME)
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ)
     except OSError:
         return False
+    try:
+        value, _kind = winreg.QueryValueEx(key, VALUE_NAME)
+    except OSError:
+        return False
+    finally:
+        winreg.CloseKey(key)
     return bool(str(value).strip())
 
 
@@ -41,7 +46,8 @@ def set_enabled(enabled: bool, start_in_tray: bool = True) -> None:
         return
     import winreg
 
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+    key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE)
+    try:
         if enabled:
             command = launch_command(start_in_tray=start_in_tray)
             winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, command)
@@ -52,6 +58,8 @@ def set_enabled(enabled: bool, start_in_tray: bool = True) -> None:
             except FileNotFoundError:
                 pass
             log.info("Автозапуск выключен")
+    finally:
+        winreg.CloseKey(key)
 
 
 def sync_from_settings(enabled: bool) -> None:
