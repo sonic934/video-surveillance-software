@@ -58,7 +58,7 @@ def test_record_commands_use_only_rtsp_options_from_this_ffmpeg():
         assert "-rw_timeout" not in command
         for option in _input_options(command):
             name = option.lstrip("-")
-            if name in {"hide_banner", "loglevel", "fflags"}:
+            if name in {"hide_banner", "loglevel", "fflags", "err_detect", "use_wallclock_as_timestamps"}:
                 continue
             assert name in supported, f"{option} нет в справке RTSP у {ffmpeg}"
         result = subprocess.run(

@@ -40,22 +40,33 @@ class Detection:
 
 def model_candidates() -> list[Path]:
     here = Path(__file__).resolve()
+    exe_dir = Path(sys.executable).resolve().parent
     roots = [
-        Path(sys.executable).resolve().parent,
+        exe_dir / "models",
+        exe_dir / "_internal" / "models",
+        exe_dir,
         here.parents[3] / "resources" / "models",
         here.parents[2] / "resources" / "models",
         Path.cwd() / "resources" / "models",
+        Path.cwd() / "models",
     ]
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        roots.insert(0, Path(sys._MEIPASS))
-        roots.insert(1, Path(sys.executable).resolve().parent / "models")
-    return [root / "yolov8n.onnx" for root in roots]
+        meipass = Path(sys._MEIPASS)
+        roots.insert(0, meipass / "models")
+        roots.insert(1, meipass)
+    found: list[Path] = []
+    for root in roots:
+        path = root / "yolov8n.onnx"
+        if path not in found:
+            found.append(path)
+    return found
 
 
 def find_model() -> Path | None:
     for path in model_candidates():
         if path.is_file() and path.stat().st_size > 1000:
             return path
+    log.warning("Модель детекции yolov8n.onnx не найдена. Проверены: %s", "; ".join(str(p) for p in model_candidates()))
     return None
 
 
@@ -72,6 +83,9 @@ def point_in_zones(cx: float, cy: float, zones: list[CropRect] | None) -> bool:
         return True
     for zone in zones:
         rect = zone.clamp() if isinstance(zone, CropRect) else CropRect.from_dict(zone)
+        # Зона почти на весь кадр — это значение по умолчанию, а не узкая область.
+        if rect.w >= 0.98 and rect.h >= 0.98:
+            return True
         if rect.x <= cx <= rect.x + rect.w and rect.y <= cy <= rect.y + rect.h:
             return True
     return False
@@ -81,6 +95,13 @@ class ObjectDetector:
     def __init__(self, model_path: Path | None = None) -> None:
         self.model_path = model_path or find_model()
         self._net = None
+        self.last_infer_at = 0.0
+        self.last_infer_ms = 0.0
+        self.last_detections = 0
+        self.infer_count = 0
+        self.person_count = 0
+        if self.model_path is None:
+            log.warning("Детектор людей и транспорта не запущен: модель не найдена")
         if self.model_path is not None:
             try:
                 self._net = cv2.dnn.readNetFromONNX(str(self.model_path))
@@ -108,10 +129,18 @@ class ObjectDetector:
         region = crop_frame(frame, crop) if crop is not None else frame
         if region is None or region.size == 0:
             return []
+        region = prepare_detect_frame(region)
+        night = is_night_ir(region)
+        if night:
+            confidence = min(float(confidence), 0.28)
+        started = __import__("time").time()
         blob, scale, pad_x, pad_y = _letterbox(region)
         self._net.setInput(blob)
         raw = self._net.forward()
         found = _decode(raw, region.shape[1], region.shape[0], scale, pad_x, pad_y, confidence)
+        self.last_infer_at = started
+        self.last_infer_ms = (__import__("time").time() - started) * 1000.0
+        self.infer_count += 1
         wanted = classes or {"person", "vehicle"}
         result: list[Detection] = []
         for item in found:
@@ -120,10 +149,76 @@ class ObjectDetector:
             if not point_in_zones(item.cx, item.cy, zones):
                 continue
             result.append(item)
+        self.last_detections = len(result)
+        self.person_count += sum(1 for item in result if item.kind == "person")
+        if self.infer_count == 1 or self.infer_count % 30 == 0:
+            log.info(
+                "Детекция: кадров %s, последний проход %.0f мс, найдено %s, ночь/ИК %s",
+                self.infer_count,
+                self.last_infer_ms,
+                self.last_detections,
+                night,
+            )
         return result
+
+    def status_text(self) -> str:
+        if not self.available:
+            where = str(self.model_path) if self.model_path else "файл не найден"
+            return f"Модель не загружена ({where})"
+        if not self.last_infer_at:
+            return f"Модель загружена: {self.model_path}. Проверок ещё не было."
+        stamp = __import__("datetime").datetime.fromtimestamp(self.last_infer_at).strftime("%H:%M:%S")
+        return (
+            f"Модель загружена. Последняя проверка {stamp}, {self.last_infer_ms:.0f} мс, "
+            f"найдено {self.last_detections}, людей всего {self.person_count}."
+        )
+
+
+def is_night_ir(frame: np.ndarray) -> bool:
+    if frame is None or frame.size == 0:
+        return False
+    if frame.ndim == 2:
+        return True
+    sample = frame[::8, ::8]
+    if sample.ndim != 3 or sample.shape[2] < 3:
+        return True
+    b, g, r = sample[:, :, 0].astype(np.int16), sample[:, :, 1].astype(np.int16), sample[:, :, 2].astype(np.int16)
+    spread = np.mean(np.abs(r - g) + np.abs(g - b) + np.abs(r - b))
+    return float(spread) < 12.0
+
+
+def prepare_detect_frame(frame: np.ndarray) -> np.ndarray:
+    """Ночной ИК-кадр почти серый: поднимаем контраст и делаем три канала для YOLO."""
+    if frame.ndim == 2:
+        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    elif frame.shape[2] == 4:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    if not is_night_ir(frame):
+        return frame
+    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+    light, a, b = cv2.split(lab)
+    light = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(light)
+    return cv2.cvtColor(cv2.merge((light, a, b)), cv2.COLOR_LAB2BGR)
+
+
+def draw_detections(frame: np.ndarray, detections: list[Detection]) -> np.ndarray:
+    canvas = prepare_detect_frame(frame).copy() if frame.ndim == 2 else frame.copy()
+    height, width = canvas.shape[:2]
+    for item in detections:
+        x1 = int(item.x * width)
+        y1 = int(item.y * height)
+        x2 = int((item.x + item.w) * width)
+        y2 = int((item.y + item.h) * height)
+        color = (40, 180, 40) if item.kind == "person" else (40, 140, 220)
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+        label = "человек" if item.kind == "person" else "транспорт"
+        cv2.putText(canvas, f"{label} {item.confidence:.2f}", (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+    return canvas
 
 
 def _letterbox(frame: np.ndarray) -> tuple[np.ndarray, float, float, float]:
+    if frame.ndim == 2:
+        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
     height, width = frame.shape[:2]
     scale = min(INPUT_SIZE / max(width, 1), INPUT_SIZE / max(height, 1))
     new_w = max(1, int(round(width * scale)))

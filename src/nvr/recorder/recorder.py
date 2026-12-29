@@ -38,11 +38,25 @@ from nvr.recorder.ffmpeg import (
     remember_rejected_rtsp_option,
     select_encode_ffmpeg,
 )
+from nvr.power import ResumeDetector, prevent_sleep
+from nvr.recorder.gaps import RecordingGap, append_gap, close_gap
 from nvr.recorder.motion import MotionDetector
 from nvr.recorder.storage import EMERGENCY_FREE_GB, cleanup_storage, free_gb
+from nvr.recorder.watchdog import (
+    HEALTH_ERROR,
+    HEALTH_OFF,
+    HEALTH_OK,
+    HEALTH_STALLED,
+    HEALTH_STARTING,
+    OutputSnapshot,
+    file_grew,
+    is_stalled,
+    newest_output,
+)
 from nvr.streams.crop import crop_frame
 
 NO_OUTPUT_SECONDS = 8.0
+DEFAULT_STALL_SECONDS = 20.0
 from nvr.winjob import assign_child, stop_child
 from nvr.winproc import hidden_kwargs
 
@@ -142,6 +156,13 @@ class RecordJob:
         self._detect_at: dict[str, float] = {}
         self._ffmpeg_exe = ""
         self._option_error = ""
+        self.health = HEALTH_OFF
+        self._output_day = ""
+        self._started_mono = 0.0
+        self._last_growth_mono = 0.0
+        self._last_snapshot = OutputSnapshot(None, 0, 0.0)
+        self._gap_open = False
+        self._stall_notified = False
         self._ensure_detectors()
 
     def _ensure_detectors(self) -> None:
@@ -201,6 +222,8 @@ class RecordJob:
                 return
             if free_gb(self.storage_root()) < EMERGENCY_FREE_GB:
                 self.last_error = "Мало места на диске"
+                self.health = HEALTH_ERROR
+                self._open_gap(self.last_error)
                 log.warning("Запись %s не запущена: свободно меньше %.0f ГБ", self.target.name, EMERGENCY_FREE_GB)
                 return
             if not self.target.url:
@@ -220,6 +243,7 @@ class RecordJob:
             self._ffmpeg_exe = ffmpeg
             self._option_error = ""
             directory = self.output_dir()
+            self._output_day = directory.name
             ext = "mp4" if self.settings.container == "mp4" else "mkv"
             if self.target.channel_index is None:
                 pattern = str(directory / f"{self.camera.id}_%Y%m%d_%H%M%S.{ext}")
@@ -252,6 +276,10 @@ class RecordJob:
                 assign_child(self.process.pid)
                 self.recording = True
                 self._started_at = time.time()
+                self._started_mono = time.monotonic()
+                self._last_growth_mono = self._started_mono
+                self._last_snapshot = OutputSnapshot(None, 0, 0.0)
+                self.health = HEALTH_STARTING
                 self.last_error = ""
                 self._stderr_thread = threading.Thread(
                     target=self._drain_stderr,
@@ -273,6 +301,8 @@ class RecordJob:
             proc = self.process
             self.process = None
             self.recording = False
+            if self.health != HEALTH_ERROR:
+                self.health = HEALTH_OFF
         if proc is not None and proc.poll() is None and proc.stdin:
             try:
                 proc.stdin.write(b"q\n")
@@ -311,13 +341,14 @@ class RecordJob:
             ran_for = time.time() - self._started_at if self._started_at else 0.0
             rejected = remember_rejected_rtsp_option(self._ffmpeg_exe, self._option_error or err)
             if rejected:
-                self._backoff = 8.0
+                self._backoff = 4.0
                 retry_in = 0.2
-            elif ran_for < 15:
-                self._backoff = min(60.0, max(8.0, self._backoff * 2))
-                retry_in = self._backoff
+            elif ran_for >= 8:
+                # Поток уже писался: после обрыва камеры или ffmpeg поднимаем запись сразу.
+                self._backoff = 4.0
+                retry_in = 2.0
             else:
-                self._backoff = 8.0
+                self._backoff = min(20.0, max(4.0, self._backoff * 2))
                 retry_in = self._backoff
             log.warning(
                 "Запись %s остановилась через %.1f с, повтор через %.1f с: %s",
@@ -329,7 +360,9 @@ class RecordJob:
             with self._lock:
                 self.process = None
                 self.recording = False
+                self.health = HEALTH_ERROR
                 self._retry_after = time.time() + retry_in
+            self._open_gap(err)
             if not rejected and self.target.encode and self.encoder != "libx264" and ran_for < 8:
                 log.warning("Аппаратный кодировщик %s не удержал запись, дальше libx264", self.encoder)
                 from nvr.recorder import ffmpeg as ffmpeg_mod
@@ -354,30 +387,17 @@ class RecordJob:
         if self.mode in ("motion", "both") and self.recording and self.mode != "both":
             if time.time() > self.motion_until:
                 self.stop()
-        self._fail_if_silent()
+        self._watch_output()
+        self._restart_on_new_day()
 
-    def _fail_if_silent(self) -> None:
-        """Если ffmpeg жив, но файл так и не появился, запись считается сорванной."""
-        with self._lock:
-            proc = self.process
-            started = self._started_at
-        if proc is None or proc.poll() is not None or not started:
-            return
-        if time.time() - started < NO_OUTPUT_SECONDS:
-            return
-        if self._has_output_since(started):
-            return
-        self.last_error = self.last_error or "FFmpeg не создал файл записи"
-        log.warning("Запись %s не пишет файл уже %.0f с: %s", self.target.name, NO_OUTPUT_SECONDS, self.last_error)
-        self.stop()
-        self._retry_after = time.time() + 2.0
-        if self.mode in ("continuous", "both"):
-            self._want_recording = True
+    def current_output_path(self) -> Path | None:
+        return self._last_snapshot.path
 
-    def _has_output_since(self, started: float) -> bool:
+    def _matching_files(self) -> list[Path]:
         root = camera_dir(self.storage_root(), self.camera.id, self.camera.name)
         if not root.exists():
-            return False
+            return []
+        found: list[Path] = []
         for path in root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in {".mkv", ".mp4"}:
                 continue
@@ -386,13 +406,105 @@ class RecordJob:
                     continue
             elif not path.name.startswith(f"{self.camera.id}_ch{self.target.channel_index}_"):
                 continue
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            if stat.st_size > 0 and stat.st_mtime >= started - 2:
-                return True
-        return False
+            found.append(path)
+        return found
+
+    def _watch_output(self) -> None:
+        """Если ffmpeg жив, но файл не растёт, запись считается зависшей."""
+        with self._lock:
+            proc = self.process
+            started = self._started_at
+        if proc is None or proc.poll() is not None or not started:
+            return
+        snapshot = newest_output(self._matching_files())
+        now_mono = time.monotonic()
+        if file_grew(self._last_snapshot, snapshot):
+            self._last_snapshot = snapshot
+            self._last_growth_mono = now_mono
+            self.health = HEALTH_OK
+            self.last_error = ""
+            self._close_gap()
+            return
+        if snapshot.path is not None:
+            self._last_snapshot = snapshot
+        stall_seconds = float(getattr(self.settings, "stall_seconds", DEFAULT_STALL_SECONDS) or DEFAULT_STALL_SECONDS)
+        grace = NO_OUTPUT_SECONDS if self._last_snapshot.path is None else stall_seconds
+        if not is_stalled(
+            started_mono=self._started_mono,
+            last_growth_mono=self._last_growth_mono,
+            now_mono=now_mono,
+            stall_seconds=stall_seconds,
+            grace_seconds=grace,
+        ):
+            if self.health == HEALTH_STARTING and snapshot.size > 0:
+                self.health = HEALTH_OK
+            return
+        reason = "FFmpeg не создал файл записи" if self._last_snapshot.path is None else "Файл записи перестал расти"
+        self.last_error = self.last_error or reason
+        self.health = HEALTH_STALLED
+        log.warning("Запись %s зависла: %s", self.target.name, self.last_error)
+        self._open_gap(self.last_error)
+        self.stop()
+        self.health = HEALTH_STALLED
+        self._retry_after = time.time() + 2.0
+        if self.mode in ("continuous", "both"):
+            self._want_recording = True
+
+    def _restart_on_new_day(self) -> None:
+        """После полуночи новый сегмент должен лечь в папку новой даты."""
+        if not self.recording or not self._output_day:
+            return
+        today = datetime.now().strftime("%Y-%m-%d")
+        if today == self._output_day:
+            return
+        log.info("Запись %s переходит в папку %s", self.target.name, today)
+        want = self._want_recording or self.mode in ("continuous", "both") or (
+            self.mode == "motion" and time.time() < self.motion_until
+        )
+        self.stop()
+        if want:
+            if self.mode in ("continuous", "both"):
+                self._want_recording = True
+            self._retry_after = 0.0
+            self.start()
+
+    def restart_after_resume(self, reason: str) -> None:
+        if not (self._want_recording or self.recording or (self.mode == "motion" and time.time() < self.motion_until)):
+            return
+        log.warning("Запись %s перезапускается: %s", self.target.name, reason)
+        self.last_error = reason
+        self._open_gap(reason)
+        want_continuous = self.mode in ("continuous", "both")
+        motion_active = self.mode == "motion" and time.time() < self.motion_until
+        self.stop()
+        self._retry_after = 0.0
+        if want_continuous:
+            self._want_recording = True
+            self.start()
+        elif motion_active:
+            self.start()
+
+    def _open_gap(self, reason: str) -> None:
+        if self._gap_open:
+            return
+        if self.mode == "off":
+            return
+        self._gap_open = True
+        append_gap(
+            RecordingGap(
+                started_at=datetime.now().isoformat(timespec="seconds"),
+                camera_id=self.camera.id,
+                channel_key=self.target.key,
+                channel_name=self.target.name,
+                reason=reason or "запись остановилась",
+            )
+        )
+
+    def _close_gap(self) -> None:
+        if not self._gap_open:
+            return
+        self._gap_open = False
+        close_gap(self.target.key)
 
     def _drain_stderr(self, proc: subprocess.Popen) -> None:
         stream = proc.stderr
@@ -425,8 +537,10 @@ class RecordJob:
                 motion_keys.append(channel.key)
         smart = bool(self.settings.smart_detect and self.objects is not None and self.objects.available)
         object_keys: list[str] = []
-        if smart and motion_keys:
-            object_keys = self._detect_objects(frame, motion_keys)
+        if smart:
+            # Ночью человек может идти медленно, и порог движения его пропускает.
+            # Модель проверяет канал раз в секунду, а не только после всплеска движения.
+            object_keys = self._detect_objects(frame, motion_keys, force=True)
         trigger = object_keys if smart else motion_keys
         if self.mode in ("motion", "both") and trigger:
             self.motion_until = time.time() + max(3, int(self.settings.motion_post_seconds))
@@ -446,16 +560,16 @@ class RecordJob:
                     self._notify(frame, channel, "motion", 0.0)
         return fired
 
-    def _detect_objects(self, frame, motion_keys: list[str]) -> list[str]:
+    def _detect_objects(self, frame, motion_keys: list[str], force: bool = False) -> list[str]:
         found: list[str] = []
         now = time.time()
         for channel in self._motion_channels():
-            if channel.key not in motion_keys:
+            if not force and channel.key not in motion_keys:
                 continue
             if not channel_detect_enabled(self.camera, channel.index):
                 continue
             last = self._detect_at.get(channel.key, 0.0)
-            if now - last < 0.8:
+            if now - last < 1.0:
                 if now < self.motion_until:
                     found.append(channel.key)
                 continue
@@ -520,6 +634,9 @@ class RecorderService:
         self.objects = ObjectDetector()
         self.notify_settings = NotifySettings()
         self.notifier = AlarmNotifier()
+        self._resume = ResumeDetector()
+        self._alerted: dict[str, float] = {}
+        self._sleep_guard = False
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -533,14 +650,60 @@ class RecorderService:
         with self._jobs_lock:
             jobs = list(self.jobs.values())
         for job in jobs:
-            if job.recording or not job.last_error:
+            if job.health == HEALTH_OK:
+                continue
+            if job.recording and job.health == HEALTH_STARTING:
+                continue
+            if not job.last_error and job.health not in (HEALTH_STALLED, HEALTH_ERROR):
                 continue
             if job.mode in ("continuous", "both") and not job._want_recording:
                 continue
-            text = f"{job.target.name}: {job.last_error}"
+            if job.mode == "motion" and time.time() >= job.motion_until and not job.recording:
+                continue
+            text = f"{job.target.name}: {job.last_error or job.health}"
             if text not in errors:
                 errors.append(text)
         return errors
+
+    def channel_health(self, camera_id: str, channel_index: int) -> str:
+        with self._jobs_lock:
+            channel_job = self.jobs.get(f"{camera_id}:{channel_index}")
+            if channel_job is not None:
+                return channel_job.health
+            whole = self.jobs.get(camera_id)
+            if whole is not None:
+                return whole.health
+        return HEALTH_OFF
+
+    def health_summary(self) -> str:
+        with self._jobs_lock:
+            jobs = list(self.jobs.values())
+        if not jobs:
+            return "Запись выкл"
+        states = [job.health for job in jobs]
+        if any(state in (HEALTH_STALLED, HEALTH_ERROR) for state in states):
+            return "Запись не идёт"
+        if any(state == HEALTH_STARTING for state in states):
+            return "Запись запускается"
+        if any(state == HEALTH_OK for state in states):
+            return "Запись идёт"
+        return "Запись выкл"
+
+    def active_output_paths(self) -> set[Path]:
+        paths: set[Path] = set()
+        with self._jobs_lock:
+            jobs = list(self.jobs.values())
+        for job in jobs:
+            path = job.current_output_path()
+            if path is not None:
+                paths.add(path)
+            for item in job._matching_files():
+                try:
+                    if time.time() - item.stat().st_mtime < 30:
+                        paths.add(item)
+                except OSError:
+                    continue
+        return paths
 
     def request_shutdown(self) -> list[subprocess.Popen]:
         self._stop.set()
@@ -559,6 +722,8 @@ class RecorderService:
             stop_child(proc, wait_s=remain)
         if self._thread:
             self._thread.join(timeout=0.4)
+        prevent_sleep(False)
+        self._sleep_guard = False
 
     def _remember_stopping(self, proc: subprocess.Popen | None) -> None:
         if proc is None:
@@ -662,6 +827,9 @@ class RecorderService:
                         job.tag_new_files()
                     except Exception:
                         log.exception("Ошибка обслуживания записи")
+                self._handle_resume()
+                self._update_sleep_guard()
+                self._emit_health_alerts()
                 now = time.time()
                 if now - last_cleanup > 15:
                     last_cleanup = now
@@ -681,6 +849,7 @@ class RecorderService:
             retention_days=self.settings.retention_days,
             max_archive_gb=self.settings.max_archive_gb,
             emergency_free_gb=EMERGENCY_FREE_GB,
+            protected=self.active_output_paths(),
         )
         free = free_gb(root)
         if free < EMERGENCY_FREE_GB:
@@ -690,6 +859,9 @@ class RecorderService:
             with self._jobs_lock:
                 jobs = list(self.jobs.values())
             for job in jobs:
+                job.last_error = "Мало места на диске"
+                job.health = HEALTH_ERROR
+                job._open_gap(job.last_error)
                 self._remember_stopping(job.request_stop())
             return
         if self.disk_blocked:
@@ -700,3 +872,72 @@ class RecorderService:
             for job in jobs:
                 if job.mode != "off" and job.mode in ("continuous", "both"):
                     job._want_recording = True
+
+    def _handle_resume(self) -> None:
+        jump = self._resume.poll()
+        if not jump:
+            return
+        reason = "компьютер вышел из сна" if jump > 0 else "системные часы переведены"
+        log.warning("Обнаружен скачок времени %.1f с: %s", jump, reason)
+        with self._jobs_lock:
+            jobs = list(self.jobs.values())
+        for job in jobs:
+            try:
+                job.restart_after_resume(reason)
+            except Exception:
+                log.exception("Не удалось перезапустить запись после пробуждения")
+
+    def _update_sleep_guard(self) -> None:
+        wanted = bool(getattr(self.settings, "prevent_sleep", True))
+        with self._jobs_lock:
+            recording = any(job.recording or job._want_recording for job in self.jobs.values())
+        enable = wanted and recording and not self.force_stop
+        if enable != self._sleep_guard:
+            prevent_sleep(enable)
+            self._sleep_guard = enable
+
+    def _emit_health_alerts(self) -> None:
+        alert_after = float(getattr(self.settings, "stall_alert_seconds", 30) or 30)
+        settings = self.notify_settings
+        if not getattr(settings, "notify_recording", True):
+            return
+        if not (settings.telegram_enabled or settings.vk_enabled):
+            return
+        now = time.time()
+        with self._jobs_lock:
+            jobs = list(self.jobs.values())
+        for job in jobs:
+            wanted = job._want_recording or (job.mode == "motion" and now < job.motion_until)
+            if not wanted and job.health == HEALTH_OFF:
+                continue
+            key = job.target.key
+            unhealthy = job.health in (HEALTH_STALLED, HEALTH_ERROR) or (
+                wanted and not job.recording and job.health != HEALTH_STARTING
+            )
+            if unhealthy:
+                started = self._alerted.get(key)
+                if started is None:
+                    self._alerted[key] = now
+                    continue
+                if now - started < alert_after:
+                    continue
+                if job._stall_notified:
+                    continue
+                text = f"Запись остановилась: {job.target.name}. {job.last_error or 'нет новых данных'}"
+                self._send_health_alert(text)
+                job._stall_notified = True
+            elif job.health == HEALTH_OK and job._stall_notified:
+                self._send_health_alert(f"Запись восстановлена: {job.target.name}")
+                job._stall_notified = False
+                self._alerted.pop(key, None)
+            elif job.health == HEALTH_OK:
+                self._alerted.pop(key, None)
+
+    def _send_health_alert(self, text: str) -> None:
+        settings = self.notify_settings
+        threading.Thread(
+            target=self.notifier.send,
+            args=(settings, text, None),
+            name="record-health-notify",
+            daemon=True,
+        ).start()

@@ -45,6 +45,8 @@ class StreamDecoder:
         self._status = "stopped"
         self.frames = 0
         self.last_frame_ts = 0.0
+        self._prefer_software = False
+        self._hw_failures = 0
 
     @property
     def status(self) -> str:
@@ -82,7 +84,7 @@ class StreamDecoder:
     def _open(self):
         url = self.url
         live = str(url).lower().startswith(("rtsp://", "http://", "https://"))
-        if live:
+        if live and not self._prefer_software:
             capture = _open_hw_capture(url)
             if capture is not None:
                 return capture
@@ -134,6 +136,14 @@ class StreamDecoder:
                             time.sleep(0.08)
                             continue
                     if time.time() - last_ok > self.stall_seconds:
+                        if not self._prefer_software and live:
+                            self._hw_failures += 1
+                            if self._hw_failures >= 2:
+                                self._prefer_software = True
+                                log.warning(
+                                    "Поток %s: аппаратный декодер срывается, дальше программный",
+                                    self.name,
+                                )
                         break
                     time.sleep(0.05)
                     continue

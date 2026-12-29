@@ -273,6 +273,41 @@ def select_encode_ffmpeg() -> tuple[str, str]:
     return choice
 
 
+def _resilient_input_args() -> list[str]:
+    """Камеры иногда отдают пакеты без PTS и битые HEVC-кадры.
+
+    Одного genpts мало: muxer matroska всё равно останавливает запись с
+    «Can't write packet with unknown timestamp». Метки по системным часам
+    и igndts дают непрерывные PTS, discardcorrupt пропускает битый кадр.
+    """
+    return [
+        "-use_wallclock_as_timestamps",
+        "1",
+        "-fflags",
+        "+genpts+igndts+discardcorrupt",
+        "-err_detect",
+        "ignore_err",
+    ]
+
+
+def _segment_container_args(container: str) -> list[str]:
+    if container == "mp4":
+        # Фрагментированный MP4 читается даже после обрыва процесса.
+        return [
+            "-segment_format",
+            "mp4",
+            "-segment_format_options",
+            "movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1",
+        ]
+    # Matroska с частыми кластерами остаётся читаемой, если ffmpeg убили.
+    return [
+        "-segment_format",
+        "matroska",
+        "-segment_format_options",
+        "flush_packets=1:cluster_time_limit=2000",
+    ]
+
+
 def build_record_command(
     ffmpeg: str,
     rtsp_url: str,
@@ -289,8 +324,7 @@ def build_record_command(
     ]
     if str(rtsp_url).lower().startswith("rtsp://"):
         command += rtsp_input_args(ffmpeg)
-        # Камеры иногда отдают пакеты без PTS, и muxer останавливает запись.
-        command += ["-fflags", "+genpts"]
+        command += _resilient_input_args()
     elif not str(rtsp_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
     command += [
@@ -300,6 +334,8 @@ def build_record_command(
         "0",
         "-c",
         "copy",
+        "-avoid_negative_ts",
+        "make_zero",
         "-f",
         "segment",
         "-segment_time",
@@ -311,22 +347,7 @@ def build_record_command(
         "-flush_packets",
         "1",
     ]
-    if container == "mp4":
-        # Фрагментированный MP4 читается, пока сегмент ещё пишется.
-        # flush_packets нужен именно дочернему muxer сегмента: иначе файл остаётся пустым до конца записи.
-        command += [
-            "-segment_format",
-            "mp4",
-            "-segment_format_options",
-            "movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1",
-        ]
-    else:
-        command += [
-            "-segment_format",
-            "matroska",
-            "-segment_format_options",
-            "flush_packets=1",
-        ]
+    command += _segment_container_args(container)
     command.append(output_pattern)
     return command
 
@@ -350,7 +371,7 @@ def build_channel_record_command(
     ]
     if str(source_url).lower().startswith("rtsp://"):
         command += rtsp_input_args(ffmpeg)
-        command += ["-fflags", "+genpts"]
+        command += _resilient_input_args()
     elif not str(source_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
     command += [
@@ -362,6 +383,8 @@ def build_channel_record_command(
         "-vf",
         crop_filter(crop),
         *encoder_args(encoder),
+        "-avoid_negative_ts",
+        "make_zero",
         "-f",
         "segment",
         "-segment_time",
@@ -373,19 +396,6 @@ def build_channel_record_command(
         "-flush_packets",
         "1",
     ]
-    if container == "mp4":
-        command += [
-            "-segment_format",
-            "mp4",
-            "-segment_format_options",
-            "movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1",
-        ]
-    else:
-        command += [
-            "-segment_format",
-            "matroska",
-            "-segment_format_options",
-            "flush_packets=1",
-        ]
+    command += _segment_container_args(container)
     command.append(output_pattern)
     return command

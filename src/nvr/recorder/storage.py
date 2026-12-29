@@ -68,11 +68,14 @@ def cleanup_storage(
     emergency_free_gb: float = EMERGENCY_FREE_GB,
     min_free_gb: float | None = None,
     now: float | None = None,
+    protected: set[Path] | list[Path] | None = None,
 ) -> list[Path]:
     """Удаляет самые старые сегменты всех камер, пока архив не уложится в лимиты.
 
     Порядок: срок хранения, затем квота архива, затем аварийный запас свободного места.
     Файл, который ещё пишется, не удаляется, пока есть более старые сегменты.
+    ``protected`` — текущие сегменты живых заданий записи: их нельзя удалять,
+    даже если метка времени файла отстала.
     ``min_free_gb`` оставлен только для старых вызовов и не используется как квота.
     """
     del min_free_gb
@@ -81,6 +84,7 @@ def cleanup_storage(
     if not root.exists():
         return deleted
     now = time.time() if now is None else now
+    locked = {Path(item).resolve() for item in (protected or [])}
     files = iter_recordings(root)
 
     if retention_days and retention_days > 0:
@@ -91,7 +95,7 @@ def cleanup_storage(
                 age = now - path.stat().st_mtime
             except OSError:
                 continue
-            if age > max_age and not _is_active(path, now):
+            if age > max_age and not _is_active(path, now, locked):
                 if _unlink(path):
                     deleted.append(path)
             else:
@@ -103,7 +107,7 @@ def cleanup_storage(
     files = [path for path in files if path.exists()]
     guard = 0
     while files and quota_bytes > 0 and usage > quota_bytes and guard < 10000:
-        oldest = _oldest_deletable(files, now)
+        oldest = _oldest_deletable(files, now, locked)
         if oldest is None:
             break
         files.remove(oldest)
@@ -116,7 +120,7 @@ def cleanup_storage(
     files = [path for path in iter_recordings(root) if path.exists()]
     guard = 0
     while files and free_gb(root) < float(emergency_free_gb) and guard < 10000:
-        oldest = _oldest_deletable(files, now)
+        oldest = _oldest_deletable(files, now, locked)
         if oldest is None:
             break
         files.remove(oldest)
@@ -128,14 +132,20 @@ def cleanup_storage(
     return deleted
 
 
-def _oldest_deletable(files: list[Path], now: float) -> Path | None:
+def _oldest_deletable(files: list[Path], now: float, locked: set[Path] | None = None) -> Path | None:
     for path in files:
-        if path.exists() and not _is_active(path, now):
+        if path.exists() and not _is_active(path, now, locked):
             return path
     return None
 
 
-def _is_active(path: Path, now: float) -> bool:
+def _is_active(path: Path, now: float, locked: set[Path] | None = None) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    if locked and resolved in locked:
+        return True
     try:
         return now - path.stat().st_mtime < ACTIVE_FILE_SECONDS
     except OSError:

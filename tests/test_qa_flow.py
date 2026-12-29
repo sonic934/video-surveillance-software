@@ -244,6 +244,8 @@ def test_live_archive_record_and_shutdown(qapp, tmp_path, monkeypatch):
         recording_mode="motion",
     )
     window.settings.recording.mode = "motion"
+    window.settings.recording.smart_detect = False
+    window.recorder.settings.smart_detect = False
     window._finish_add_camera(motion_cam)
     _wait(qapp, lambda: window.streams.get("mot01") is not None and window.streams.get("mot01").latest_frame() is not None, 10, "поток движения не открылся")
     _wait(

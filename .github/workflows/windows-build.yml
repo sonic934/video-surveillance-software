@@ -23,6 +23,12 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONPATH: src
         run: pytest -q
+      - name: Recording soak
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: src
+          NVR_SOAK: "1"
+        run: pytest -q tests/test_recording_watchdog.py::test_recording_soak_survives_restart
       - name: Fetch detection model
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1

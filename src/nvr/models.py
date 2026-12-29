@@ -348,6 +348,9 @@ class RecordingSettings:
     detect_confidence: float = 0.45
     detect_person: bool = True
     detect_vehicle: bool = True
+    stall_seconds: int = 20
+    stall_alert_seconds: int = 30
+    prevent_sleep: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -396,6 +399,15 @@ class RecordingSettings:
             settings.container = "mkv"
         if settings.mode not in ("off", "continuous", "motion", "both"):
             settings.mode = "continuous"
+        try:
+            settings.stall_seconds = max(8, int(settings.stall_seconds or 20))
+        except (TypeError, ValueError):
+            settings.stall_seconds = 20
+        try:
+            settings.stall_alert_seconds = max(10, int(settings.stall_alert_seconds or 30))
+        except (TypeError, ValueError):
+            settings.stall_alert_seconds = 30
+        settings.prevent_sleep = bool(settings.prevent_sleep)
         return settings
 
 

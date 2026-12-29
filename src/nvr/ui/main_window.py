@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -233,6 +234,7 @@ class MainWindow(QMainWindow):
         self.devices.connectRequested.connect(self.connect_camera)
         self.settings_page.btn_save.clicked.connect(self.save_settings_page)
         self.settings_page.checkUpdatesRequested.connect(lambda: self.check_for_updates(manual=True))
+        self.settings_page.testDetectionRequested.connect(self.test_detection)
         self.settings_page.load(settings)
         self.settings_page.set_cameras(settings.cameras)
 
@@ -267,6 +269,52 @@ class MainWindow(QMainWindow):
         if self.demo or not self.settings.check_updates:
             return
         QTimer.singleShot(1500, lambda: self.check_for_updates(manual=False))
+
+    def test_detection(self) -> None:
+        from nvr.detect.objects import draw_detections
+        from nvr.ui.video_widget import ndarray_to_qimage
+
+        camera, channel = self.channel_by_key(self.selected_channel_key)
+        if camera is None or channel is None:
+            QMessageBox.information(self, "Детекция", "Сначала выберите канал на вкладке «Просмотр».")
+            return
+        stream = self.streams.get(camera.id)
+        frame = None
+        if stream is not None:
+            frame = stream.latest_frame("main")
+            if frame is None:
+                frame = stream.latest_frame()
+        if frame is None:
+            QMessageBox.information(self, "Детекция", "Нет текущего кадра. Дождитесь живого видео.")
+            return
+        detector = self.recorder.objects
+        if not detector.available:
+            self.settings_page.set_detect_status(detector.status_text())
+            QMessageBox.warning(self, "Детекция", detector.status_text())
+            return
+        found = detector.detect(
+            frame,
+            channel.crop,
+            confidence=float(self.settings.recording.detect_confidence),
+            classes={"person", "vehicle"},
+        )
+        from nvr.streams.crop import crop_frame
+
+        drawn = draw_detections(crop_frame(frame, channel.crop), found)
+        self.settings_page.set_detect_status(detector.status_text())
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Проверка детекции")
+        if found:
+            labels = ", ".join(
+                f"{'человек' if item.kind == 'person' else 'транспорт'} {item.confidence:.2f}" for item in found
+            )
+            dialog.setText(f"{channel.name}: {labels}")
+        else:
+            dialog.setText(f"{channel.name}: людей и транспорта на этом кадре не видно.")
+        image = ndarray_to_qimage(drawn)
+        if not image.isNull():
+            dialog.setIconPixmap(QPixmap.fromImage(image).scaled(640, 360, Qt.AspectRatioMode.KeepAspectRatio))
+        dialog.exec()
 
     def check_for_updates(self, manual: bool = False) -> None:
         if self._update_worker and self._update_worker.isRunning():
@@ -454,6 +502,7 @@ class MainWindow(QMainWindow):
         if index == 3:
             self.settings_page.load(self.settings)
             self.settings_page.set_cameras(self.settings.cameras)
+            self.settings_page.set_detect_status(self.recorder.objects.status_text())
             self._refresh_archive_usage(force=True)
 
     def camera_by_id(self, camera_id: str) -> Camera | None:
@@ -573,12 +622,15 @@ class MainWindow(QMainWindow):
                 continue
             image = self.presenter.take_image(channel.key)
             recording = self.recorder.channel_is_recording(camera.id, channel.index)
+            health = self.recorder.channel_health(camera.id, channel.index)
             if self.demo and channel_record_mode(camera, channel.index, self.settings.recording.mode) == "continuous":
                 recording = True
+                health = "ok"
             motion = self.motion_flags.get(channel.key, 0) > now
             flags_changed = (
                 tile.title != channel.name
                 or tile.recording != recording
+                or tile.record_health != health
                 or tile.motion != motion
                 or tile.status != ""
                 or tile.show_timestamp != self.settings.show_tile_timestamp
@@ -586,6 +638,7 @@ class MainWindow(QMainWindow):
             tile.title = channel.name
             tile.host = camera.host
             tile.recording = recording
+            tile.record_health = health
             tile.motion = motion
             tile.status = ""
             tile.show_timestamp = self.settings.show_tile_timestamp
@@ -961,7 +1014,9 @@ class MainWindow(QMainWindow):
         if self._runtime_started:
             self.recorder.start()
         recording = any(self.recorder.is_recording(camera.id) for camera in self.settings.cameras)
-        self.chip_rec.setVisible(recording)
+        summary = self.recorder.health_summary()
+        self.chip_rec.setText(f"● {summary}")
+        self.chip_rec.setVisible(self._recording_requested() or recording)
         self._refresh_archive_usage()
         self._sync_record_button()
         self._show_recording_errors()
@@ -1436,7 +1491,9 @@ class WindowHub(RemoteHub):
                 stream = self.window.streams.get(camera.id)
                 if stream is None:
                     stream = self.window.streams.ensure(camera, {"sub"})
-                frame = stream.latest_frame("sub") or stream.latest_frame()
+                frame = stream.latest_frame("sub")
+                if frame is None:
+                    frame = stream.latest_frame()
                 if frame is None:
                     return None
                 cropped = crop_frame(frame, channel.crop)
