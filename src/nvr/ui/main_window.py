@@ -77,6 +77,32 @@ class FrameBridge(QObject):
     statusReady = Signal(str, str)
 
 
+class PtzLoadWorker(QThread):
+    loaded = Signal(str, object, object)
+    failed = Signal(str, str)
+
+    def __init__(self, camera: Camera, parent=None) -> None:
+        super().__init__(parent)
+        self.camera = camera
+
+    def run(self) -> None:  # noqa: N802
+        try:
+            client = OnvifClient(
+                self.camera.host,
+                self.camera.port,
+                self.camera.username,
+                self.camera.password,
+                self.camera.onvif_path,
+                timeout=4.0,
+            )
+            client.connect()
+            presets = client.get_presets()
+        except Exception as exc:
+            self.failed.emit(self.camera.id, str(exc))
+            return
+        self.loaded.emit(self.camera.id, client, presets)
+
+
 class ProbeWorker(QThread):
     finished_ok = Signal(object)
     failed = Signal(str)
@@ -122,6 +148,7 @@ class MainWindow(QMainWindow):
         self._update_worker: CheckWorker | None = None
         self._update_manual = False
         self._probe_worker: ProbeWorker | None = None
+        self._ptz_worker: PtzLoadWorker | None = None
         self._probe_then_add = False
         self._runtime_started = False
         self._usage_checked_at = 0.0
@@ -566,14 +593,15 @@ class MainWindow(QMainWindow):
         enabled = bool(camera and camera.ptz_supported)
         self.ptz.set_enabled_ptz(enabled)
         if enabled and camera and camera.host and camera.host != "demo":
-            try:
-                self._ptz_client = OnvifClient(
-                    camera.host, camera.port, camera.username, camera.password, camera.onvif_path
-                )
-                self._ptz_client.connect()
-                self.ptz.set_presets(self._ptz_client.get_presets())
-            except Exception:
-                log.debug("PTZ недоступен для %s", camera.name, exc_info=True)
+            self._ptz_client = None
+            self.ptz.set_presets([])
+            if self._ptz_worker is not None and self._ptz_worker.isRunning():
+                return
+            worker = PtzLoadWorker(camera, self)
+            worker.loaded.connect(self._on_ptz_loaded)
+            worker.failed.connect(self._on_ptz_failed)
+            self._ptz_worker = worker
+            worker.start()
         elif enabled and camera and camera.host == "demo":
             from nvr.models import PtzPreset
 
@@ -582,6 +610,19 @@ class MainWindow(QMainWindow):
         else:
             self._ptz_client = None
             self.ptz.set_presets([])
+
+    def _on_ptz_loaded(self, camera_id: str, client, presets) -> None:
+        if camera_id != self.selected_camera_id:
+            return
+        self._ptz_client = client
+        self.ptz.set_presets(presets)
+
+    def _on_ptz_failed(self, camera_id: str, message: str) -> None:
+        if camera_id != self.selected_camera_id:
+            return
+        log.debug("PTZ недоступен для %s: %s", camera_id, message)
+        self._ptz_client = None
+        self.ptz.set_presets([])
 
     def _ptz_move(self, pan: float, tilt: float, zoom: float) -> None:
         if self.demo:
@@ -1089,7 +1130,7 @@ class MainWindow(QMainWindow):
         self.presenter.request_stop()
         self.streams.request_stop_all()
         self.recorder.request_shutdown()
-        for worker in (self._probe_worker, self._update_worker):
+        for worker in (self._probe_worker, self._update_worker, self._ptz_worker):
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()
                 worker.wait(200)

@@ -159,6 +159,7 @@ def test_mp4_record_command_is_readable_while_growing():
     joined = " ".join(command)
     assert "frag_keyframe" in joined
     assert "empty_moov" in joined
+    assert "flush_packets=1" in joined
     assert "faststart" not in joined
 
 

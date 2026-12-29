@@ -67,8 +67,8 @@ class LiveGrid(QWidget):
     def _rebuild(self) -> None:
         while self._grid.count():
             item = self._grid.takeAt(0)
-            widget = item.widget()
-            if widget:
+            widget = item.widget() if item is not None else None
+            if widget is not None:
                 widget.setParent(None)
         self.tiles.clear()
         visible = self.visible_channels()

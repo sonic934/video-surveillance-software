@@ -205,14 +205,20 @@ def build_record_command(
     ]
     if container == "mp4":
         # Фрагментированный MP4 читается, пока сегмент ещё пишется.
+        # flush_packets нужен именно дочернему muxer сегмента: иначе файл остаётся пустым до конца записи.
         command += [
             "-segment_format",
             "mp4",
             "-segment_format_options",
-            "movflags=+frag_keyframe+empty_moov+default_base_moof",
+            "movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1",
         ]
     else:
-        command += ["-segment_format", "matroska"]
+        command += [
+            "-segment_format",
+            "matroska",
+            "-segment_format_options",
+            "flush_packets=1",
+        ]
     command.append(output_pattern)
     return command
 
@@ -263,9 +269,14 @@ def build_channel_record_command(
             "-segment_format",
             "mp4",
             "-segment_format_options",
-            "movflags=+frag_keyframe+empty_moov+default_base_moof",
+            "movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1",
         ]
     else:
-        command += ["-segment_format", "matroska"]
+        command += [
+            "-segment_format",
+            "matroska",
+            "-segment_format_options",
+            "flush_packets=1",
+        ]
     command.append(output_pattern)
     return command

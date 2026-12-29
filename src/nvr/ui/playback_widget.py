@@ -919,12 +919,14 @@ class PlaybackWidget(QWidget):
         cameras = {camera.id: camera for camera in self.cameras}
         for i in range(self.tree.topLevelItemCount()):
             parent = self.tree.topLevelItem(i)
+            if parent is None:
+                continue
             camera = cameras.get(parent.data(0, Qt.ItemDataRole.UserRole))
             if camera is None:
                 continue
             for j in range(parent.childCount()):
                 child = parent.child(j)
-                if child.checkState(0) != Qt.CheckState.Checked:
+                if child is None or child.checkState(0) != Qt.CheckState.Checked:
                     continue
                 key = child.data(0, Qt.ItemDataRole.UserRole)
                 for channel in camera.channels():
