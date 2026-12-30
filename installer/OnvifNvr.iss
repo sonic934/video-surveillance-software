@@ -1,6 +1,6 @@
-; Установщик OnvifNvr. Сборка: iscc /DMyAppVersion=2.1.1 installer\OnvifNvr.iss
+; Установщик OnvifNvr. Сборка: iscc /DMyAppVersion=2.1.2 installer\OnvifNvr.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "2.1.1"
+  #define MyAppVersion "2.1.2"
 #endif
 
 #define MyAppName "Видеонаблюдение ONVIF"

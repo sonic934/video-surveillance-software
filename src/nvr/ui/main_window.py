@@ -296,12 +296,18 @@ class MainWindow(QMainWindow):
             self.settings_page.set_detect_status(detector.status_text())
             QMessageBox.warning(self, "Детекция", detector.status_text())
             return
-        found = detector.detect(
-            frame,
-            channel.crop,
-            confidence=float(self.settings.recording.detect_confidence),
-            classes={"person", "vehicle"},
-        )
+        try:
+            found = detector.detect(
+                frame,
+                channel.crop,
+                confidence=float(self.settings.recording.detect_confidence),
+                classes={"person", "vehicle"},
+            )
+        except Exception as exc:
+            log.exception("Проверка детекции не удалась")
+            self.settings_page.set_detect_status(detector.status_text())
+            QMessageBox.warning(self, "Детекция", f"Проверка не удалась: {exc}")
+            return
         from nvr.streams.crop import crop_frame
 
         drawn = draw_detections(crop_frame(frame, channel.crop), found)

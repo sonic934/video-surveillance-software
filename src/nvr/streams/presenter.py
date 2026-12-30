@@ -194,7 +194,12 @@ class LivePresenter:
                 frame = stream.latest_frame()
             if frame is None:
                 continue
-            for key in self.recorder.on_frame(camera_id, frame):
+            try:
+                keys = self.recorder.on_frame(camera_id, frame)
+            except Exception:
+                log.exception("Детекция камеры %s не удалась", camera_id)
+                continue
+            for key in keys:
                 if key not in fired:
                     fired.append(key)
         if fired:
