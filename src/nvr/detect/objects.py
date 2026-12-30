@@ -147,8 +147,7 @@ class ObjectDetector:
             return []
         region = prepare_detect_frame(region)
         night = is_night_ir(region)
-        if night:
-            confidence = min(float(confidence), 0.28)
+        person_confidence, vehicle_confidence = class_thresholds(confidence, night)
         started = time.time()
         blob, scale, pad_x, pad_y = _letterbox(region)
         if blob.shape != (1, 3, INPUT_SIZE, INPUT_SIZE):
@@ -165,12 +164,23 @@ class ObjectDetector:
         except Exception:
             log.exception("Детекция кадра не удалась")
             return []
-        found = _decode(raw, region.shape[1], region.shape[0], scale, pad_x, pad_y, confidence)
+        found = _decode(
+            raw,
+            region.shape[1],
+            region.shape[0],
+            scale,
+            pad_x,
+            pad_y,
+            min(person_confidence, vehicle_confidence),
+        )
         elapsed_ms = (time.time() - started) * 1000.0
         wanted = classes or {"person", "vehicle"}
         result: list[Detection] = []
         for item in found:
             if item.kind not in wanted:
+                continue
+            limit = person_confidence if item.kind == "person" else vehicle_confidence
+            if item.confidence < limit or not sane_detection(item):
                 continue
             if not point_in_zones(item.cx, item.cy, zones):
                 continue
@@ -206,6 +216,26 @@ class ObjectDetector:
             f"Модель загружена. Последняя проверка {stamp}, {self.last_infer_ms:.0f} мс, "
             f"найдено {self.last_detections}, людей всего {self.person_count}."
         )
+
+
+def class_thresholds(confidence: float, night: bool) -> tuple[float, float]:
+    """Ночью порог человека остаётся низким, порог транспорта не опускается."""
+    confidence = float(confidence)
+    person = min(confidence, 0.28) if night else confidence
+    vehicle = max(confidence, 0.45) if night else confidence
+    return person, vehicle
+
+
+def sane_detection(item: Detection) -> bool:
+    area = item.w * item.h
+    if area < 0.0008 or area > 0.85:
+        return False
+    aspect = item.w / max(item.h, 1e-6)
+    if item.kind == "person" and not 0.15 <= aspect <= 1.20:
+        return False
+    if item.kind == "vehicle" and not 0.45 <= aspect <= 4.5:
+        return False
+    return True
 
 
 def is_night_ir(frame: np.ndarray) -> bool:

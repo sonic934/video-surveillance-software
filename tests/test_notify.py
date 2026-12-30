@@ -68,6 +68,7 @@ def test_detect_objects_returns_triggered_channels(tmp_path, monkeypatch):
     job.notify_settings.notify_person = False
     frame = np.zeros((32, 32, 3), dtype=np.uint8)
     channel = camera.channels()[0]
+    # Уверенность 0.91 подтверждается с первого кадра.
     assert job._detect_objects(frame, [channel.key]) == [channel.key]
 
 

@@ -303,6 +303,9 @@ class MainWindow(QMainWindow):
                 confidence=float(self.settings.recording.detect_confidence),
                 classes={"person", "vehicle"},
             )
+            from nvr.detect.suppress import filter_suppressed
+
+            found = filter_suppressed(channel.key, found)
         except Exception as exc:
             log.exception("Проверка детекции не удалась")
             self.settings_page.set_detect_status(detector.status_text())
