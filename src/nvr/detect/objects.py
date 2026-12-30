@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -104,6 +106,8 @@ class ObjectDetector:
     def __init__(self, model_path: Path | None = None) -> None:
         self.model_path = model_path or find_model()
         self._net = None
+        # cv2.dnn.Net хранит общие буферы графа: setInput и forward нельзя вызывать из двух потоков.
+        self._infer_lock = threading.Lock()
         self.load_error = ""
         self.last_infer_at = 0.0
         self.last_infer_ms = 0.0
@@ -145,14 +149,24 @@ class ObjectDetector:
         night = is_night_ir(region)
         if night:
             confidence = min(float(confidence), 0.28)
-        started = __import__("time").time()
+        started = time.time()
         blob, scale, pad_x, pad_y = _letterbox(region)
-        self._net.setInput(blob)
-        raw = self._net.forward()
+        if blob.shape != (1, 3, INPUT_SIZE, INPUT_SIZE):
+            log.error("Неверный размер входа детектора: %s", blob.shape)
+            return []
+        try:
+            with self._infer_lock:
+                if self._net is None:
+                    return []
+                self._net.setInput(blob)
+                raw = self._net.forward()
+                # Выход сети может указывать на внутренний буфер. Копия нужна до следующего forward.
+                raw = np.array(raw, copy=True)
+        except Exception:
+            log.exception("Детекция кадра не удалась")
+            return []
         found = _decode(raw, region.shape[1], region.shape[0], scale, pad_x, pad_y, confidence)
-        self.last_infer_at = started
-        self.last_infer_ms = (__import__("time").time() - started) * 1000.0
-        self.infer_count += 1
+        elapsed_ms = (time.time() - started) * 1000.0
         wanted = classes or {"person", "vehicle"}
         result: list[Detection] = []
         for item in found:
@@ -161,14 +175,21 @@ class ObjectDetector:
             if not point_in_zones(item.cx, item.cy, zones):
                 continue
             result.append(item)
-        self.last_detections = len(result)
-        self.person_count += sum(1 for item in result if item.kind == "person")
-        if self.infer_count == 1 or self.infer_count % 30 == 0:
+        with self._infer_lock:
+            self.last_infer_at = started
+            self.last_infer_ms = elapsed_ms
+            self.infer_count += 1
+            self.last_detections = len(result)
+            self.person_count += sum(1 for item in result if item.kind == "person")
+            infer_count = self.infer_count
+            last_ms = self.last_infer_ms
+            last_found = self.last_detections
+        if infer_count == 1 or infer_count % 30 == 0:
             log.info(
                 "Детекция: кадров %s, последний проход %.0f мс, найдено %s, ночь/ИК %s",
-                self.infer_count,
-                self.last_infer_ms,
-                self.last_detections,
+                infer_count,
+                last_ms,
+                last_found,
                 night,
             )
         return result

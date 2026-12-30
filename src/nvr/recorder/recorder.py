@@ -37,6 +37,7 @@ from nvr.models import (
 )
 from nvr.events import append_event, make_event, save_event_snapshot
 from nvr.notify import AlarmNotifier, NotifySettings
+from nvr.recorder.ffmpeg_log import FfmpegStderrGate, is_decoder_join_noise
 from nvr.recorder.ffmpeg import (
     build_channel_record_command,
     build_record_command,
@@ -612,14 +613,21 @@ class RecordJob:
         stream = proc.stderr
         if stream is None:
             return
+        gate = FfmpegStderrGate()
         try:
             for raw in iter(stream.readline, b""):
                 line = raw.decode("utf-8", errors="replace").strip()
-                if line:
+                if not line:
+                    continue
+                if rejected_rtsp_option(line):
+                    self._option_error = line
+                if not is_decoder_join_noise(line):
+                    # Предупреждения RPS бывают при старте до ключевого кадра и не значат, что запись встала.
                     self.last_error = line[-500:]
-                    if rejected_rtsp_option(line):
-                        self._option_error = line
-                    log.warning("FFmpeg %s: %s", self.target.name, line)
+                for level, message in gate.feed(line, time.monotonic()):
+                    log.log(logging.INFO if level == "info" else logging.WARNING, "FFmpeg %s: %s", self.target.name, message)
+            for level, message in gate.flush():
+                log.log(logging.INFO if level == "info" else logging.WARNING, "FFmpeg %s: %s", self.target.name, message)
         except Exception:
             log.debug("Чтение stderr FFmpeg %s прервано", self.target.name, exc_info=True)
         finally:
@@ -642,8 +650,15 @@ class RecordJob:
         if smart:
             # Ночью человек может идти медленно, и порог движения его пропускает.
             # Модель проверяет канал раз в секунду, а не только после всплеска движения.
-            object_keys = self._detect_objects(frame, motion_keys, force=True)
-        visit_keys = self._track_visits(frame, motion_keys)
+            try:
+                object_keys = self._detect_objects(frame, motion_keys, force=True)
+            except Exception:
+                log.exception("Детекция объектов %s не удалась", self.target.name)
+        try:
+            visit_keys = self._track_visits(frame, motion_keys)
+        except Exception:
+            log.exception("Журнал проходов %s не удался", self.target.name)
+            visit_keys = []
         trigger = object_keys if smart else motion_keys
         if visit_keys:
             trigger = list(dict.fromkeys([*trigger, *visit_keys]))
@@ -683,13 +698,17 @@ class RecordJob:
             classes = channel_detect_classes(self.camera, channel.index, self.settings)
             if not classes:
                 continue
-            detections = self.objects.detect(
-                frame,
-                channel.crop,
-                confidence=float(self.settings.detect_confidence),
-                classes=classes,
-                zones=channel_detect_zones(self.camera, channel.index),
-            )
+            try:
+                detections = self.objects.detect(
+                    frame,
+                    channel.crop,
+                    confidence=float(self.settings.detect_confidence),
+                    classes=classes,
+                    zones=channel_detect_zones(self.camera, channel.index),
+                )
+            except Exception:
+                log.exception("Детекция канала %s не удалась", channel.name)
+                continue
             if not detections:
                 continue
             best = max(detections, key=lambda item: item.confidence)
@@ -719,12 +738,16 @@ class RecordJob:
             if line is None and zone is None:
                 continue
             # Линию прохода проверяем и без всплеска движения: ночью шаг человека слабый.
-            detections = self.objects.detect(
-                frame,
-                channel.crop,
-                confidence=float(self.settings.detect_confidence),
-                classes={"person", "vehicle"},
-            )
+            try:
+                detections = self.objects.detect(
+                    frame,
+                    channel.crop,
+                    confidence=float(self.settings.detect_confidence),
+                    classes={"person", "vehicle"},
+                )
+            except Exception:
+                log.exception("Трекинг канала %s не удался", channel.name)
+                continue
             tracker = self.trackers.setdefault(channel.key, IouTracker())
             crossing = self.crossings.setdefault(channel.key, CrossingDetector())
             tracks = tracker.update(detections)
@@ -960,7 +983,12 @@ class RecorderService:
             job.objects = self.objects
             job.notify_settings = self.notify_settings
             job.notifier = self.notifier
-            for key in job.on_frame(frame):
+            try:
+                keys = job.on_frame(frame)
+            except Exception:
+                log.exception("Обработка кадра %s не удалась", job.target.name)
+                continue
+            for key in keys:
                 if key not in fired:
                     fired.append(key)
         return fired
