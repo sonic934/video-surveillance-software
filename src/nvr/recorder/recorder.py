@@ -15,7 +15,9 @@ from nvr.archive.kinds import kind_for_mode, write_kind
 import cv2
 
 from nvr.detect.crossing import CrossingDetector
-from nvr.detect.objects import ObjectDetector
+from nvr.detect.confirm import AlarmConfirmer, motion_mask
+from nvr.detect.objects import ObjectDetector, draw_detections
+from nvr.detect.suppress import filter_suppressed
 from nvr.detect.tracker import IouTracker
 from nvr.journal import VisitEvent, append_visit, daily_counts, load_visits, save_visit_snapshot
 from nvr.models import (
@@ -174,6 +176,8 @@ class RecordJob:
         self._stall_notified = False
         self.trackers: dict[str, IouTracker] = {}
         self.crossings: dict[str, CrossingDetector] = {}
+        self.confirmers: dict[str, AlarmConfirmer] = {}
+        self._detect_prev: dict[str, object] = {}
         self._preroll: subprocess.Popen | None = None
         self._ensure_detectors()
 
@@ -709,17 +713,33 @@ class RecordJob:
             except Exception:
                 log.exception("Детекция канала %s не удалась", channel.name)
                 continue
-            if not detections:
+            detections = filter_suppressed(channel.key, detections)
+            region = crop_frame(frame, channel.crop)
+            previous = self._detect_prev.get(channel.key)
+            current, mask = motion_mask(previous, region)
+            self._detect_prev[channel.key] = current
+            confirmer = self.confirmers.setdefault(channel.key, AlarmConfirmer())
+            confirmed = confirmer.update(channel.key, detections, mask, now)
+            if not confirmed:
                 continue
-            best = max(detections, key=lambda item: item.confidence)
+            _track, best = max(confirmed, key=lambda item: item[1].confidence)
+            drawn = [item[1] for item in confirmed]
             append_event(
                 save_event_snapshot(
-                    make_event(self.camera.id, channel.key, channel.name, best.kind, best.confidence),
+                    make_event(
+                        self.camera.id,
+                        channel.key,
+                        channel.name,
+                        best.kind,
+                        best.confidence,
+                        (best.x, best.y, best.w, best.h),
+                    ),
                     frame,
                     channel.crop,
+                    drawn,
                 )
             )
-            self._notify(frame, channel, best.kind, best.confidence)
+            self._notify(frame, channel, best.kind, best.confidence, drawn, str(_track.track_id))
             found.append(channel.key)
         return found
 
@@ -748,10 +768,13 @@ class RecordJob:
             except Exception:
                 log.exception("Трекинг канала %s не удался", channel.name)
                 continue
+            detections = filter_suppressed(channel.key, detections)
             tracker = self.trackers.setdefault(channel.key, IouTracker())
             crossing = self.crossings.setdefault(channel.key, CrossingDetector())
             tracks = tracker.update(detections)
             for item in crossing.update(tracks, line=line, zone=zone, now=now):
+                track = next((entry for entry in tracks if entry.track_id == item.track_id), None)
+                box = track.detection if track is not None else None
                 event = save_visit_snapshot(
                     VisitEvent(
                         at=datetime.now().isoformat(timespec="seconds"),
@@ -762,9 +785,14 @@ class RecordJob:
                         direction=item.direction,
                         confidence=item.confidence,
                         track_id=item.track_id,
+                        x=box.x if box is not None else 0.0,
+                        y=box.y if box is not None else 0.0,
+                        w=box.w if box is not None else 0.0,
+                        h=box.h if box is not None else 0.0,
                     ),
                     frame,
                     channel.crop,
+                    [box] if box is not None else None,
                 )
                 append_visit(event)
                 self._notify_visit(event)
@@ -792,13 +820,15 @@ class RecordJob:
             daemon=True,
         ).start()
 
-    def _notify(self, frame, channel, kind: str, confidence: float) -> None:
+    def _notify(self, frame, channel, kind: str, confidence: float, detections=None, track_key: str = "") -> None:
         settings = self.notify_settings
-        if not self.notifier.allows(settings, self.camera.id, kind):
+        if not self.notifier.allows(settings, self.camera.id, kind, track_key):
             return
         jpeg = None
         try:
             region = crop_frame(frame, channel.crop)
+            if detections:
+                region = draw_detections(region, detections)
             ok, encoded = cv2.imencode(".jpg", region)
             if ok:
                 jpeg = encoded.tobytes()

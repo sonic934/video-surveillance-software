@@ -36,6 +36,10 @@ class VisitEvent:
     confidence: float = 0.0
     snapshot: str = ""
     track_id: int = 0
+    x: float = 0.0
+    y: float = 0.0
+    w: float = 0.0
+    h: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -82,6 +86,10 @@ def load_visits(path: Path | None = None, limit: int = 4000) -> list[VisitEvent]
                 confidence=float(data.get("confidence") or 0.0),
                 snapshot=str(data.get("snapshot") or ""),
                 track_id=int(data.get("track_id") or 0),
+                x=float(data.get("x") or 0.0),
+                y=float(data.get("y") or 0.0),
+                w=float(data.get("w") or 0.0),
+                h=float(data.get("h") or 0.0),
             )
         )
     return items
@@ -122,7 +130,7 @@ def filter_visits(
     return chosen
 
 
-def save_visit_snapshot(event: VisitEvent, frame, crop=None) -> VisitEvent:
+def save_visit_snapshot(event: VisitEvent, frame, crop=None, detections=None) -> VisitEvent:
     if frame is None:
         return event
     try:
@@ -131,6 +139,10 @@ def save_visit_snapshot(event: VisitEvent, frame, crop=None) -> VisitEvent:
         from nvr.streams.crop import crop_frame
 
         region = crop_frame(frame, crop)
+        if detections:
+            from nvr.detect.objects import draw_detections
+
+            region = draw_detections(region, detections)
         ok, encoded = cv2.imencode(".jpg", region)
         if not ok:
             return event

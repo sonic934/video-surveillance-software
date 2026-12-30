@@ -73,7 +73,7 @@ class AlarmNotifier:
     def __init__(self) -> None:
         self._last: dict[str, float] = {}
 
-    def allows(self, settings: NotifySettings, camera_id: str, kind: str) -> bool:
+    def allows(self, settings: NotifySettings, camera_id: str, kind: str, track_key: str = "") -> bool:
         if kind == "person" and not settings.notify_person:
             return False
         if kind == "vehicle" and not settings.notify_vehicle:
@@ -82,7 +82,7 @@ class AlarmNotifier:
             return False
         if settings.camera_ids and camera_id not in settings.camera_ids:
             return False
-        key = f"{camera_id}:{kind}"
+        key = f"{camera_id}:{kind}:{track_key}" if track_key else f"{camera_id}:{kind}"
         now = time.time()
         last = self._last.get(key, 0.0)
         if now - last < settings.cooldown_seconds:

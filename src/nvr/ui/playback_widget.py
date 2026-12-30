@@ -681,6 +681,9 @@ class PlaybackWidget(QWidget):
         self.event_list.setMinimumHeight(110)
         self.event_list.itemClicked.connect(self._jump_event)
         event_layout.addWidget(self.event_list, 1)
+        self.btn_false_alarm = QPushButton("Это ложная тревога")
+        self.btn_false_alarm.clicked.connect(self._mark_false_alarm)
+        event_layout.addWidget(self.btn_false_alarm)
         side_layout.addWidget(event_panel)
 
         calendar_panel = QWidget()
@@ -1061,16 +1064,32 @@ class PlaybackWidget(QWidget):
             stamp = moment.strftime("%H:%M:%S") if moment else event.at
             label = EVENT_LABELS.get(event.kind, event.kind)
             item = QListWidgetItem(f"{stamp}  {event.channel_name}: {label}")
-            item.setData(Qt.ItemDataRole.UserRole, event.at)
+            item.setData(Qt.ItemDataRole.UserRole, event)
             self.event_list.addItem(item)
 
     def _jump_event(self, item: QListWidgetItem) -> None:
-        raw = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        event = item.data(Qt.ItemDataRole.UserRole)
+        raw = event.at if hasattr(event, "at") else str(event or "")
         try:
             moment = datetime.fromisoformat(raw)
         except ValueError:
             return
         self.seek(moment)
+
+    def _mark_false_alarm(self) -> None:
+        item = self.event_list.currentItem()
+        event = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if event is None or not hasattr(event, "kind"):
+            QMessageBox.information(self, "Ложная тревога", "Сначала выберите событие в списке.")
+            return
+        if event.kind not in ("person", "vehicle") or event.w <= 0 or event.h <= 0:
+            QMessageBox.information(self, "Ложная тревога", "У этого события нет рамки, её нельзя запомнить.")
+            return
+        from nvr.detect.objects import Detection
+        from nvr.detect.suppress import add_mask
+
+        add_mask(event.channel_key, Detection(event.kind, event.confidence, event.x, event.y, event.w, event.h))
+        QMessageBox.information(self, "Ложная тревога", "Эта область больше не будет давать тревогу на этом канале.")
 
     def _speed_changed(self) -> None:
         self.speed = float(self.speed_box.currentData() or 1.0)

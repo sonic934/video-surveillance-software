@@ -65,6 +65,9 @@ class JournalWidget(QWidget):
         body.addWidget(self.list, 1)
         body.addWidget(self.preview)
         layout.addLayout(body, 1)
+        self.btn_false_alarm = QPushButton("Это ложная тревога")
+        self.btn_false_alarm.clicked.connect(self._mark_false_alarm)
+        layout.addWidget(self.btn_false_alarm)
         self.hint = QLabel("Двойной щелчок открывает архив на этом моменте.")
         layout.addWidget(self.hint)
 
@@ -125,6 +128,21 @@ class JournalWidget(QWidget):
             except ValueError:
                 index = 0
         self.openMoment.emit(event.camera_id, index, moment)
+
+    def _mark_false_alarm(self) -> None:
+        item = self.list.currentItem()
+        event = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if event is None:
+            self.hint.setText("Сначала выберите запись журнала.")
+            return
+        if getattr(event, "w", 0) <= 0 or getattr(event, "h", 0) <= 0:
+            self.hint.setText("У этой записи нет рамки, её нельзя запомнить.")
+            return
+        from nvr.detect.objects import Detection
+        from nvr.detect.suppress import add_mask
+
+        add_mask(event.channel_key, Detection(event.kind, event.confidence, event.x, event.y, event.w, event.h))
+        self.hint.setText("Эта область больше не будет давать тревогу на этом канале.")
 
     def _export(self, kind: str) -> None:
         start = self.start.dateTime().toPython()

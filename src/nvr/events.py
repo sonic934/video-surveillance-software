@@ -25,6 +25,10 @@ class DetectEvent:
     kind: str
     confidence: float = 0.0
     snapshot: str = ""
+    x: float = 0.0
+    y: float = 0.0
+    w: float = 0.0
+    h: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -106,12 +110,24 @@ def load_events(path: Path | None = None, limit: int = 500) -> list[DetectEvent]
                 kind=str(data.get("kind") or ""),
                 confidence=float(data.get("confidence") or 0.0),
                 snapshot=str(data.get("snapshot") or ""),
+                x=float(data.get("x") or 0.0),
+                y=float(data.get("y") or 0.0),
+                w=float(data.get("w") or 0.0),
+                h=float(data.get("h") or 0.0),
             )
         )
     return items
 
 
-def make_event(camera_id: str, channel_key: str, channel_name: str, kind: str, confidence: float = 0.0) -> DetectEvent:
+def make_event(
+    camera_id: str,
+    channel_key: str,
+    channel_name: str,
+    kind: str,
+    confidence: float = 0.0,
+    box: tuple[float, float, float, float] | None = None,
+) -> DetectEvent:
+    x, y, w, h = box or (0.0, 0.0, 0.0, 0.0)
     return DetectEvent(
         at=datetime.now().isoformat(timespec="seconds"),
         camera_id=camera_id,
@@ -119,6 +135,10 @@ def make_event(camera_id: str, channel_key: str, channel_name: str, kind: str, c
         channel_name=channel_name,
         kind=kind,
         confidence=confidence,
+        x=x,
+        y=y,
+        w=w,
+        h=h,
     )
 
 
@@ -128,7 +148,7 @@ def event_id(event: DetectEvent) -> str:
     return f"{stamp}_{channel}_{event.kind}"
 
 
-def save_event_snapshot(event: DetectEvent, frame, crop=None) -> DetectEvent:
+def save_event_snapshot(event: DetectEvent, frame, crop=None, detections=None) -> DetectEvent:
     if frame is None:
         return event
     try:
@@ -137,6 +157,10 @@ def save_event_snapshot(event: DetectEvent, frame, crop=None) -> DetectEvent:
         from nvr.streams.crop import crop_frame
 
         region = crop_frame(frame, crop)
+        if detections:
+            from nvr.detect.objects import draw_detections
+
+            region = draw_detections(region, detections)
         ok, encoded = cv2.imencode(".jpg", region)
         if not ok:
             return event
