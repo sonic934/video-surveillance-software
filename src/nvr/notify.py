@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sys
 import threading
 import time
 import uuid
@@ -130,14 +132,15 @@ class AlarmNotifier:
         self._wake = threading.Event()
         self._deliver_lock = threading.Lock()
         self._worker: threading.Thread | None = None
+        self._stop = threading.Event()
         self.settings = NotifySettings()
         self.telegram_status = "выключен"
         self.vk_status = "выключен"
         self.last_error = ""
-        self._start_worker()
 
     def bind_settings(self, settings: NotifySettings) -> None:
         self.settings = settings
+        self._start_worker()
         if not settings.telegram_enabled:
             self.telegram_status = "выключен"
         if not settings.vk_configured():
@@ -195,7 +198,12 @@ class AlarmNotifier:
         self._wake.set()
         return []
 
+    def _ensure_worker(self) -> None:
+        if self._worker is None or not self._worker.is_alive():
+            self._start_worker()
+
     def pending_count(self) -> int:
+        self._ensure_worker()
         with self._lock:
             return len(self._load_items())
 
@@ -222,15 +230,16 @@ class AlarmNotifier:
         self._worker.start()
 
     def _run(self) -> None:
-        while True:
-            self._wake.wait(2.0)
-            self._wake.clear()
-            time.sleep(0.35)
+        while not self._stop.is_set():
             try:
+                self._wake.wait(2.0)
+                self._wake.clear()
+                time.sleep(0.35)
                 self._deliver_due()
                 self._probe_if_idle()
             except Exception:
-                log.exception("Очередь уведомлений остановилась на ошибке")
+                log.exception("Очередь уведомлений: ошибка, поток продолжает работу")
+                time.sleep(1.0)
 
     def _probe_if_idle(self) -> None:
         settings = self.settings
@@ -373,19 +382,35 @@ class AlarmNotifier:
         path = self._index_path()
         if not path.exists():
             return []
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            log.exception("Не удалось прочитать очередь уведомлений")
-            return []
-        return data if isinstance(data, list) else []
+        last_error: Exception | None = None
+        for attempt in range(6):
+            try:
+                with _queue_file_lock(path.with_suffix(".lock")):
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                return data if isinstance(data, list) else []
+            except (OSError, json.JSONDecodeError) as exc:
+                last_error = exc
+                time.sleep(0.05 * (attempt + 1))
+        log.warning("Не удалось прочитать очередь уведомлений: %s", last_error)
+        return []
 
     def _save_items(self, items: list[dict]) -> None:
         path = self._index_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
+        tmp = path.with_name(f"pending.{os.getpid()}.tmp")
+        payload = json.dumps(items, ensure_ascii=False)
+        last_error: OSError | None = None
+        for attempt in range(8):
+            try:
+                with _queue_file_lock(path.with_suffix(".lock")):
+                    tmp.write_text(payload, encoding="utf-8")
+                    os.replace(tmp, path)
+                return
+            except OSError as exc:
+                last_error = exc
+                time.sleep(0.05 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
 
     def _index_path(self) -> Path:
         if self._root is not None:
@@ -425,6 +450,47 @@ class AlarmNotifier:
             return datetime.fromisoformat(value).strftime("%H:%M")
         except ValueError:
             return value
+
+
+class _queue_file_lock:
+    """Межпроцессная блокировка файла очереди. На Windows файл может быть занят другим процессом."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._handle = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._handle = open(self.path, "a+b")
+        if sys.platform == "win32":
+            import msvcrt
+
+            deadline = time.time() + 2.0
+            while True:
+                try:
+                    self._handle.seek(0)
+                    msvcrt.locking(self._handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.time() >= deadline:
+                        raise
+                    time.sleep(0.05)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        handle = self._handle
+        self._handle = None
+        if handle is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        handle.close()
 
 
 def send_telegram(

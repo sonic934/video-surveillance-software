@@ -69,7 +69,7 @@ def _activate_existing_window() -> None:
     import ctypes
 
     user32 = ctypes.windll.user32
-    deadline = time.time() + 8.0
+    deadline = time.time() + 2.0
     hwnd = 0
     while time.time() < deadline:
         hwnd = user32.FindWindowW(None, WINDOW_TITLE)

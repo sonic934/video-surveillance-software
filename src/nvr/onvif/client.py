@@ -99,7 +99,7 @@ class OnvifClient:
         username: str = "",
         password: str = "",
         onvif_path: str = "/onvif/device_service",
-        timeout: float = 8.0,
+        timeout: float | tuple[float, float] = 8.0,
         soap: SoapClient | None = None,
     ) -> None:
         self.host = host

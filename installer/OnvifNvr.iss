@@ -1,6 +1,6 @@
-; Установщик OnvifNvr. Сборка: iscc /DMyAppVersion=2.2.1 installer\OnvifNvr.iss
+; Установщик OnvifNvr. Сборка: iscc /DMyAppVersion=2.2.2 installer\OnvifNvr.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.1"
+  #define MyAppVersion "2.2.2"
 #endif
 
 #define MyAppName "Видеонаблюдение ONVIF"
@@ -38,19 +38,46 @@ Uninstallable=yes
 ; Пользовательские настройки и записи лежат вне каталога установки и не удаляются.
 
 [Code]
+function OpenProcess(dwDesiredAccess: Integer; bInheritHandle: Boolean; dwProcessId: Integer): Integer;
+  external 'OpenProcess@kernel32.dll stdcall';
+function CloseHandle(hObject: Integer): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function ProcessStillRunning(Pid: Integer): Boolean;
+var
+  Handle: Integer;
+begin
+  Result := False;
+  if Pid <= 0 then
+    Exit;
+  Handle := OpenProcess(4096, False, Pid);
+  if Handle = 0 then
+    Exit;
+  Result := True;
+  CloseHandle(Handle);
+end;
+
 function WaitForAppExit(): Boolean;
 var
   Waited: Integer;
+  Pid: Integer;
+  PidText: String;
 begin
   { /SUPPRESSMSGBOXES turns the AppMutex Retry/Cancel prompt into Cancel.
     Wait here, before that check, so a silent update can close the app. }
+  Pid := 0;
+  PidText := ExpandConstant('{param:WAITPID|}');
+  if PidText <> '' then
+    Pid := StrToIntDef(PidText, 0);
   Waited := 0;
-  while CheckForMutexes('Local\OnvifNvr.SingleInstance') and (Waited < 120) do
+  while (Waited < 120) and (((Pid > 0) and ProcessStillRunning(Pid)) or CheckForMutexes('Local\OnvifNvr.SingleInstance')) do
   begin
     Sleep(500);
     Waited := Waited + 1;
   end;
   Result := not CheckForMutexes('Local\OnvifNvr.SingleInstance');
+  if (Pid > 0) and ProcessStillRunning(Pid) then
+    Result := False;
 end;
 
 function InitializeSetup(): Boolean;
@@ -61,6 +88,11 @@ end;
 function InitializeUninstall(): Boolean;
 begin
   Result := WaitForAppExit();
+end;
+
+function ShouldLaunchApp(): Boolean;
+begin
+  Result := ExpandConstant('{param:NORELAUNCH|0}') <> '1';
 end;
 
 [Languages]
@@ -77,5 +109,5 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-; postinstall без skipifsilent: и обычная установка, и тихое обновление запускают программу.
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall
+; Тихое обновление само не запускает программу: её один раз открывает ожидающий перезапуск.
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent; Check: ShouldLaunchApp

@@ -49,3 +49,28 @@ def test_exception_hook_writes_log(tmp_path, monkeypatch):
     assert "тестовый сбой" in text
     assert "Необработанная ошибка" in text
     assert shown and "тестовый сбой" in shown[0]
+    assert "Traceback" in text or "RuntimeError" in text
+
+
+def test_worker_exception_is_logged_without_dialog(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    shown: list[str] = []
+    monkeypatch.setattr("nvr.bootlog.show_crash_dialog", lambda details: shown.append(details))
+    setup_logging()
+    import sys
+    import threading
+
+    def boom() -> None:
+        try:
+            raise OverflowError
+        except OverflowError:
+            sys.excepthook(*sys.exc_info())
+
+    thread = threading.Thread(target=boom)
+    thread.start()
+    thread.join(2)
+    text = log_file().read_text(encoding="utf-8")
+    assert "OverflowError" in text
+    assert "boom" in text
+    assert shown == []

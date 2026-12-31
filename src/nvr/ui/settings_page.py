@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -50,6 +51,9 @@ def _qr_pixmap(payload: str) -> QPixmap:
         for x, dark in enumerate(row):
             image.setPixel(x, y, 0xFF111111 if dark else 0xFFFFFFFF)
     return QPixmap.fromImage(image).scaled(140, 140, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+
+
+log = logging.getLogger(__name__)
 
 
 def _hint(text: str) -> QLabel:
@@ -577,8 +581,12 @@ class SettingsPage(QWidget):
         quota = float(quota_gb)
 
         def _work() -> None:
-            used = archive_usage_bytes(Path(storage_path)) if storage_path else 0
-            self.usageReady.emit(format_archive_usage(used, quota))
+            try:
+                used = archive_usage_bytes(Path(storage_path)) if storage_path else 0
+                self.usageReady.emit(format_archive_usage(used, quota))
+            except Exception:
+                log.exception("Не удалось посчитать объём архива")
+                self.usageReady.emit("Архив: объём недоступен")
 
         import threading
 

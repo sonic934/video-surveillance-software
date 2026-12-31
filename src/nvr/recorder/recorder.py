@@ -166,7 +166,7 @@ class RecordJob:
         self.encode_ffmpeg = ""
         self.objects: ObjectDetector | None = None
         self.notify_settings = NotifySettings()
-        self.notifier = AlarmNotifier()
+        self.notifier = None
         self._detect_at: dict[str, float] = {}
         self._ffmpeg_exe = ""
         self._option_error = ""
@@ -931,6 +931,8 @@ class RecordJob:
 
     def _notify_visit(self, event: VisitEvent) -> None:
         settings = self.notify_settings
+        if self.notifier is None:
+            return
         if not getattr(settings, "notify_visit", False):
             return
         if not (settings.telegram_enabled or settings.vk_enabled):
@@ -947,7 +949,7 @@ class RecordJob:
 
     def _notify(self, frame, channel, kind: str, confidence: float, detections=None, track_key: str = "", channel_key: str = "") -> None:
         settings = self.notify_settings
-        if not self.notifier.allows(settings, self.camera.id, kind, track_key):
+        if self.notifier is None or not self.notifier.allows(settings, self.camera.id, kind, track_key):
             return
         jpeg = None
         best = self._best_snap.get(f"{channel_key}:{track_key}") if channel_key and track_key else None

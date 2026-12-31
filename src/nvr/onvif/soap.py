@@ -62,17 +62,26 @@ def envelope(body: str, username: str = "", password: str = "") -> str:
 """
 
 
+def _short_timeout(timeout: float | tuple[float, float]) -> tuple[float, float]:
+    """Короткий connect и ограниченное чтение, чтобы ONVIF не держал поток десятки секунд."""
+    if isinstance(timeout, tuple):
+        connect, read = timeout
+        return (max(0.5, float(connect)), max(0.5, float(read)))
+    read = max(0.5, float(timeout or 4.0))
+    return (min(2.0, read), min(4.0, read))
+
+
 class SoapClient:
     def __init__(
         self,
         username: str = "",
         password: str = "",
-        timeout: float = 8.0,
+        timeout: float | tuple[float, float] = 8.0,
         session: requests.Session | None = None,
     ) -> None:
         self.username = username
         self.password = password
-        self.timeout = timeout
+        self.timeout = _short_timeout(timeout)
         self.session = session or requests.Session()
 
     def call(self, url: str, action: str, body: str) -> Any:

@@ -77,25 +77,32 @@ def load_visits(path: Path | None = None, limit: int = 4000) -> list[VisitEvent]
             continue
         if not isinstance(data, dict):
             continue
-        items.append(
-            VisitEvent(
-                at=str(data.get("at") or ""),
-                camera_id=str(data.get("camera_id") or ""),
-                channel_key=str(data.get("channel_key") or ""),
-                channel_name=str(data.get("channel_name") or ""),
-                kind=str(data.get("kind") or ""),
-                direction=str(data.get("direction") or ""),
-                confidence=float(data.get("confidence") or 0.0),
-                snapshot=str(data.get("snapshot") or ""),
-                track_id=int(data.get("track_id") or 0),
-                x=float(data.get("x") or 0.0),
-                y=float(data.get("y") or 0.0),
-                w=float(data.get("w") or 0.0),
-                h=float(data.get("h") or 0.0),
-                ended_at=str(data.get("ended_at") or ""),
-                duration_seconds=float(data.get("duration_seconds") or 0.0),
+        try:
+            duration = float(data.get("duration_seconds") or 0.0)
+            if duration < 0 or duration > 7 * 24 * 3600:
+                duration = 0.0
+            items.append(
+                VisitEvent(
+                    at=str(data.get("at") or ""),
+                    camera_id=str(data.get("camera_id") or ""),
+                    channel_key=str(data.get("channel_key") or ""),
+                    channel_name=str(data.get("channel_name") or ""),
+                    kind=str(data.get("kind") or ""),
+                    direction=str(data.get("direction") or ""),
+                    confidence=float(data.get("confidence") or 0.0),
+                    snapshot=str(data.get("snapshot") or ""),
+                    track_id=int(data.get("track_id") or 0),
+                    x=float(data.get("x") or 0.0),
+                    y=float(data.get("y") or 0.0),
+                    w=float(data.get("w") or 0.0),
+                    h=float(data.get("h") or 0.0),
+                    ended_at=str(data.get("ended_at") or ""),
+                    duration_seconds=duration,
+                )
             )
-        )
+        except (TypeError, ValueError, OverflowError):
+            log.warning("Пропущена повреждённая строка журнала")
+            continue
     return items
 
 
