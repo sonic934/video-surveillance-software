@@ -128,14 +128,17 @@ class CameraDialog(QDialog):
         self.channel_records.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.channel_records.setMinimumHeight(110)
         layout.addWidget(self.channel_records)
-        self.channel_detect = QTableWidget(0, 8)
+        self.channel_detect = QTableWidget(0, 12)
         self.channel_detect.setHorizontalHeaderLabels(
-            ["Канал", "Детекция", "Люди", "Транспорт", "X", "Y", "Ширина", "Высота"]
+            ["Канал", "Детекция", "Люди", "Транспорт", "X", "Y", "Ширина", "Высота", "Мин. размер", "Порог людей", "Порог транспорта", "Исключение"]
         )
         self.channel_detect.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.channel_detect.setMinimumHeight(110)
-        layout.addWidget(QLabel("Умная детекция по каналам. Зона задаётся долями кадра канала от 0 до 1."))
+        layout.addWidget(QLabel("Умная детекция по каналам. Зона и исключение задаются долями кадра канала от 0 до 1."))
         layout.addWidget(self.channel_detect)
+        draw_exclude = QPushButton("Нарисовать исключение")
+        draw_exclude.clicked.connect(self._draw_exclude)
+        layout.addWidget(draw_exclude)
         self.channel_visit = QTableWidget(0, 8)
         self.channel_visit.setHorizontalHeaderLabels(
             ["Канал", "Журнал", "X1", "Y1", "X2", "Y2", "Внутри +", "Зона"]
@@ -303,12 +306,25 @@ class CameraDialog(QDialog):
             zone = zones[channel.index][0] if channel.index < len(zones) and zones[channel.index] else CropRect()
             for col, value in enumerate((zone.x, zone.y, zone.w, zone.h), start=4):
                 self.channel_detect.setItem(row, col, QTableWidgetItem(f"{value:.3f}"))
+            sizes = list(self.camera.channel_detect_min_size)
+            people_thr = list(self.camera.channel_person_confidence)
+            vehicle_thr = list(self.camera.channel_vehicle_confidence)
+            excluded = list(self.camera.channel_detect_exclude)
+            self.channel_detect.setItem(row, 8, QTableWidgetItem(f"{(sizes[channel.index] if channel.index < len(sizes) else 0):.3f}"))
+            self.channel_detect.setItem(row, 9, QTableWidgetItem(f"{(people_thr[channel.index] if channel.index < len(people_thr) else 0):.2f}"))
+            self.channel_detect.setItem(row, 10, QTableWidgetItem(f"{(vehicle_thr[channel.index] if channel.index < len(vehicle_thr) else 0):.2f}"))
+            skip = excluded[channel.index][0] if channel.index < len(excluded) and excluded[channel.index] else CropRect(0, 0, 0, 0)
+            self.channel_detect.setItem(row, 11, QTableWidgetItem(f"{skip.x:.2f},{skip.y:.2f},{skip.w:.2f},{skip.h:.2f}"))
 
     def _store_channel_detect(self, camera: Camera) -> None:
         enabled: list[bool] = []
         people: list[bool] = []
         vehicles: list[bool] = []
         zones: list[list[CropRect]] = []
+        sizes: list[float] = []
+        people_thr: list[float] = []
+        vehicle_thr: list[float] = []
+        excluded: list[list[CropRect]] = []
         for row in range(self.channel_detect.rowCount()):
             enabled.append(self._checked(row, 1))
             people.append(self._checked(row, 2))
@@ -323,10 +339,33 @@ class CameraDialog(QDialog):
             except ValueError:
                 zone = CropRect()
             zones.append([zone])
+            try:
+                sizes.append(float(self._detect_cell(row, 8) or 0))
+            except ValueError:
+                sizes.append(0.0)
+            try:
+                people_thr.append(float(self._detect_cell(row, 9) or 0))
+            except ValueError:
+                people_thr.append(0.0)
+            try:
+                vehicle_thr.append(float(self._detect_cell(row, 10) or 0))
+            except ValueError:
+                vehicle_thr.append(0.0)
+            raw = self._detect_cell(row, 11)
+            parts = [part.strip() for part in raw.split(",")] if raw else []
+            try:
+                skip = CropRect(float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])).clamp() if len(parts) == 4 else CropRect(0, 0, 0, 0)
+            except ValueError:
+                skip = CropRect(0, 0, 0, 0)
+            excluded.append([skip] if skip.w > 0.01 and skip.h > 0.01 else [])
         camera.channel_detect_enabled = enabled
         camera.channel_detect_person = people
         camera.channel_detect_vehicle = vehicles
         camera.channel_detect_zones = zones
+        camera.channel_detect_min_size = sizes
+        camera.channel_person_confidence = people_thr
+        camera.channel_vehicle_confidence = vehicle_thr
+        camera.channel_detect_exclude = excluded
 
     def _reload_channel_visit(self, channels) -> None:
         self.channel_visit.setRowCount(0)
@@ -384,6 +423,25 @@ class CameraDialog(QDialog):
         camera.channel_visit_enabled = enabled
         camera.channel_visit_lines = lines
         camera.channel_visit_zones = zones
+
+    def _detect_cell(self, row: int, col: int) -> str:
+        item = self.channel_detect.item(row, col)
+        return item.text().strip() if item else ""
+
+    def _draw_exclude(self) -> None:
+        from nvr.ui.visit_draw import VisitDrawDialog
+
+        row = self.channel_detect.currentRow()
+        if row < 0:
+            row = 0
+        if self.channel_detect.rowCount() == 0:
+            return
+        frame = getattr(self, "preview_frame", None)
+        dialog = VisitDrawDialog("Зона исключения", frame=frame, mode="zone", parent=self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        zone = dialog.canvas.zone.clamp()
+        self.channel_detect.setItem(row, 11, QTableWidgetItem(f"{zone.x:.2f},{zone.y:.2f},{zone.w:.2f},{zone.h:.2f}"))
 
     def _visit_cell(self, row: int, col: int) -> str:
         item = self.channel_visit.item(row, col)

@@ -46,12 +46,49 @@ class IouTracker:
         self._next_id = 1
         self.tracks: list[Track] = []
 
-    def update(self, detections: list[Detection]) -> list[Track]:
+    def update(self, detections: list[Detection], high_confidence: float = 0.0) -> list[Track]:
+        """Сначала связывает уверенные рамки, слабые только продолжают уже начатый трек."""
         unmatched = set(range(len(detections)))
         assigned: set[int] = set()
+        high = {index for index, det in enumerate(detections) if det.confidence >= high_confidence}
+        self._associate(detections, unmatched, assigned, high)
+        low = unmatched - high
+        self._associate(detections, unmatched, assigned, low)
+        for ti, track in enumerate(self.tracks):
+            if ti not in assigned:
+                track.missed += 1
+        self.tracks = [track for track in self.tracks if track.missed <= self.max_missed]
+        for di in list(unmatched):
+            if di not in high and high_confidence > 0:
+                continue
+            det = detections[di]
+            self.tracks.append(
+                Track(
+                    track_id=self._next_id,
+                    kind=det.kind,
+                    detection=det,
+                    history=[(det.cx, det.cy)],
+                    best=det,
+                )
+            )
+            self._next_id += 1
+        return list(self.tracks)
+
+    def _associate(
+        self,
+        detections: list[Detection],
+        unmatched: set[int],
+        assigned: set[int],
+        allowed: set[int],
+    ) -> None:
         pairs: list[tuple[float, int, int]] = []
         for ti, track in enumerate(self.tracks):
-            for di, det in enumerate(detections):
+            if ti in assigned:
+                continue
+            for di in allowed:
+                if di not in unmatched:
+                    continue
+                det = detections[di]
                 if det.kind != track.kind:
                     continue
                 score = iou(track.detection, det)
@@ -72,20 +109,3 @@ class IouTracker:
                 track.best = det
             assigned.add(ti)
             unmatched.remove(di)
-        for ti, track in enumerate(self.tracks):
-            if ti not in assigned:
-                track.missed += 1
-        self.tracks = [track for track in self.tracks if track.missed <= self.max_missed]
-        for di in unmatched:
-            det = detections[di]
-            self.tracks.append(
-                Track(
-                    track_id=self._next_id,
-                    kind=det.kind,
-                    detection=det,
-                    history=[(det.cx, det.cy)],
-                    best=det,
-                )
-            )
-            self._next_id += 1
-        return list(self.tracks)

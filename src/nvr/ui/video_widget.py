@@ -43,6 +43,7 @@ class VideoWidget(QWidget):
         self.show_timestamp = False
         self.host = ""
         self._pixmap: QPixmap | None = None
+        self.overlays: list[tuple] = []
         self.setMinimumSize(80, 45)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
@@ -92,6 +93,8 @@ class VideoWidget(QWidget):
             painter.setPen(QColor("#8ea0b5"))
             painter.drawText(body, Qt.AlignmentFlag.AlignCenter, self.status or "Нет сигнала")
         painter.setClipping(False)
+        if self.overlays and self._pixmap and not self._pixmap.isNull():
+            self._paint_overlays(painter, body, x, y, pixmap.width(), pixmap.height())
 
         font = QFont()
         font.setPointSize(9)
@@ -162,6 +165,17 @@ class VideoWidget(QWidget):
         if host and stamp:
             return f"{host}  {stamp}"
         return stamp or host
+
+    def _paint_overlays(self, painter: QPainter, body, x: int, y: int, width: int, height: int) -> None:
+        for kind, confidence, bx, by, bw, bh, track_id in self.overlays:
+            color = QColor("#28b428") if kind == "person" else QColor("#2890dc")
+            painter.setPen(QPen(color, 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            rx = x + int(bx * width)
+            ry = y + int(by * height)
+            painter.drawRect(rx, ry, max(2, int(bw * width)), max(2, int(bh * height)))
+            label = "человек" if kind == "person" else "транспорт"
+            painter.drawText(rx, max(body.y() + 12, ry - 4), f"#{track_id} {label} {confidence:.2f}")
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

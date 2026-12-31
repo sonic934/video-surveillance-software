@@ -40,7 +40,14 @@ class Detection:
         return self.y + self.h / 2.0
 
 
-def model_candidates() -> list[Path]:
+MODEL_FILES = {
+    "yolov8n": "yolov8n.onnx",
+    "yolov8s": "yolov8s.onnx",
+}
+
+
+def model_candidates(model_name: str = "yolov8n") -> list[Path]:
+    filename = MODEL_FILES.get(model_name, MODEL_FILES["yolov8n"])
     here = Path(__file__).resolve()
     exe_dir = Path(sys.executable).resolve().parent
     roots = [
@@ -58,7 +65,7 @@ def model_candidates() -> list[Path]:
         roots.insert(1, meipass)
     found: list[Path] = []
     for root in roots:
-        path = root / "yolov8n.onnx"
+        path = root / filename
         if path not in found:
             found.append(path)
     return found
@@ -73,10 +80,13 @@ def load_onnx_net(path: Path):
     return cv2.dnn.readNetFromONNX(buffer)
 
 
-def find_model() -> Path | None:
-    for path in model_candidates():
+def find_model(model_name: str = "yolov8n") -> Path | None:
+    for path in model_candidates(model_name):
         if path.is_file() and path.stat().st_size > 1000:
             return path
+    if model_name != "yolov8n":
+        log.warning("Модель %s не найдена, остаётся yolov8n", model_name)
+        return find_model("yolov8n")
     log.warning("Модель детекции yolov8n.onnx не найдена. Проверены: %s", "; ".join(str(p) for p in model_candidates()))
     return None
 
@@ -103,8 +113,10 @@ def point_in_zones(cx: float, cy: float, zones: list[CropRect] | None) -> bool:
 
 
 class ObjectDetector:
-    def __init__(self, model_path: Path | None = None) -> None:
-        self.model_path = model_path or find_model()
+    def __init__(self, model_path: Path | None = None, model_name: str = "yolov8n", backend: str = "cpu") -> None:
+        self.model_name = model_name if model_name in MODEL_FILES else "yolov8n"
+        self.model_path = model_path or find_model(self.model_name)
+        self.backend = "cpu"
         self._net = None
         # cv2.dnn.Net хранит общие буферы графа: setInput и forward нельзя вызывать из двух потоков.
         self._infer_lock = threading.Lock()
@@ -120,9 +132,8 @@ class ObjectDetector:
         if self.model_path is not None:
             try:
                 self._net = load_onnx_net(self.model_path)
-                self._net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-                self._net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
-                log.info("Модель детекции загружена: %s", self.model_path)
+                self.backend = _apply_backend(self._net, backend)
+                log.info("Модель детекции загружена: %s, ускорение %s", self.model_path, self.backend)
             except Exception as exc:
                 self.load_error = f"{type(exc).__name__}: {exc}"
                 log.exception("Не удалось загрузить модель детекции %s: %s", self.model_path, self.load_error)
@@ -139,6 +150,11 @@ class ObjectDetector:
         confidence: float = 0.45,
         classes: set[str] | None = None,
         zones: list[CropRect] | None = None,
+        exclude: list[CropRect] | None = None,
+        min_size: float = 0.0,
+        include_low: bool = False,
+        person_confidence: float | None = None,
+        vehicle_confidence: float | None = None,
     ) -> list[Detection]:
         if self._net is None or frame is None or frame.size == 0:
             return []
@@ -147,7 +163,12 @@ class ObjectDetector:
             return []
         region = prepare_detect_frame(region)
         night = is_night_ir(region)
-        person_confidence, vehicle_confidence = class_thresholds(confidence, night)
+        night_person, night_vehicle = class_thresholds(confidence, night)
+        person_confidence = night_person if person_confidence is None else float(person_confidence)
+        vehicle_confidence = night_vehicle if vehicle_confidence is None else float(vehicle_confidence)
+        if night:
+            person_confidence = min(person_confidence, 0.28) if person_confidence >= 0.28 else person_confidence
+            vehicle_confidence = max(vehicle_confidence, 0.45)
         started = time.time()
         blob, scale, pad_x, pad_y = _letterbox(region)
         if blob.shape != (1, 3, INPUT_SIZE, INPUT_SIZE):
@@ -180,9 +201,14 @@ class ObjectDetector:
             if item.kind not in wanted:
                 continue
             limit = person_confidence if item.kind == "person" else vehicle_confidence
-            if item.confidence < limit or not sane_detection(item):
+            floor = 0.18 if include_low else limit
+            if item.confidence < floor or not sane_detection(item):
+                continue
+            if item.w * item.h < max(0.0, float(min_size or 0.0)):
                 continue
             if not point_in_zones(item.cx, item.cy, zones):
+                continue
+            if point_in_zones(item.cx, item.cy, exclude) and exclude:
                 continue
             result.append(item)
         with self._infer_lock:
@@ -216,6 +242,48 @@ class ObjectDetector:
             f"Модель загружена. Последняя проверка {stamp}, {self.last_infer_ms:.0f} мс, "
             f"найдено {self.last_detections}, людей всего {self.person_count}."
         )
+
+
+def _apply_backend(net, requested: str) -> str:
+    requested = (requested or "cpu").lower()
+    if requested in ("opencl", "auto"):
+        try:
+            net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+            net.setPreferableTarget(cv2.dnn.DNN_TARGET_OPENCL)
+            blob = np.zeros((1, 3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
+            net.setInput(blob)
+            net.forward()
+            return "opencl"
+        except Exception:
+            log.info("OpenCL для детекции недоступен, остаётся процессор")
+    net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+    net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+    return "cpu"
+
+
+def benchmark_detector(model_name: str = "yolov8n", backend: str = "cpu", repeats: int = 3) -> dict:
+    detector = ObjectDetector(model_name=model_name, backend=backend)
+    if not detector.available:
+        return {"model": model_name, "backend": backend, "ok": False, "ms": 0.0, "error": detector.load_error}
+    frame = np.full((360, 640, 3), 40, dtype=np.uint8)
+    started = time.time()
+    for _ in range(max(1, repeats)):
+        detector.detect(frame, confidence=0.45)
+    elapsed = (time.time() - started) * 1000.0 / max(1, repeats)
+    return {"model": model_name, "backend": detector.backend, "ok": True, "ms": elapsed, "error": ""}
+
+
+def recommend_model(cpu_budget_ms: float = 180.0) -> str:
+    """YOLOv8s точнее, но на слабом процессоре оставляем YOLOv8n."""
+    fast = benchmark_detector("yolov8n", "cpu", repeats=2)
+    if find_model("yolov8s") is None or not (Path(str(find_model("yolov8s"))).name == "yolov8s.onnx"):
+        return "yolov8n"
+    accurate = benchmark_detector("yolov8s", "cpu", repeats=2)
+    if accurate.get("ok") and float(accurate.get("ms") or 9999) <= cpu_budget_ms:
+        return "yolov8s"
+    if fast.get("ok"):
+        return "yolov8n"
+    return "yolov8n"
 
 
 def class_thresholds(confidence: float, night: bool) -> tuple[float, float]:
