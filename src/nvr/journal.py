@@ -40,6 +40,8 @@ class VisitEvent:
     y: float = 0.0
     w: float = 0.0
     h: float = 0.0
+    ended_at: str = ""
+    duration_seconds: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -90,16 +92,31 @@ def load_visits(path: Path | None = None, limit: int = 4000) -> list[VisitEvent]
                 y=float(data.get("y") or 0.0),
                 w=float(data.get("w") or 0.0),
                 h=float(data.get("h") or 0.0),
+                ended_at=str(data.get("ended_at") or ""),
+                duration_seconds=float(data.get("duration_seconds") or 0.0),
             )
         )
     return items
 
 
 def visit_moment(event: VisitEvent) -> datetime | None:
-    try:
-        return datetime.fromisoformat(event.at)
-    except ValueError:
+    return parse_local_time(event.at)
+
+
+def parse_local_time(value: str | datetime | None) -> datetime | None:
+    """Журнал хранит местное время. Пояс, если он есть, переводится в местные часы."""
+    if value is None or value == "":
         return None
+    if isinstance(value, datetime):
+        moment = value
+    else:
+        try:
+            moment = datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
+    return moment
 
 
 def filter_visits(
@@ -122,9 +139,11 @@ def filter_visits(
         moment = visit_moment(event)
         if moment is None:
             continue
-        if start is not None and moment < start:
+        start_at = parse_local_time(start)
+        end_at = parse_local_time(end)
+        if start_at is not None and moment < start_at:
             continue
-        if end is not None and moment > end:
+        if end_at is not None and moment > end_at:
             continue
         chosen.append(event)
     return chosen
@@ -204,6 +223,48 @@ def export_html(events: list[VisitEvent], path: Path) -> None:
         f"<th>Уверенность</th><th>Снимок</th></tr>{body}</table></body></html>",
         encoding="utf-8",
     )
+
+
+def backfill_from_events(events_file: Path | None = None, visits_file: Path | None = None) -> int:
+    """Переносит уже записанные события человека и транспорта в журнал."""
+    from nvr.events import load_events
+
+    existing = {
+        (item.at, item.channel_key, item.kind)
+        for item in load_visits(visits_file, limit=100000)
+    }
+    pending: list[VisitEvent] = []
+    for event in load_events(events_file, limit=100000):
+        if event.kind not in ("person", "vehicle"):
+            continue
+        marker = (event.at, event.channel_key, event.kind)
+        if marker in existing:
+            continue
+        pending.append(
+            VisitEvent(
+                at=event.at,
+                camera_id=event.camera_id,
+                channel_key=event.channel_key,
+                channel_name=event.channel_name,
+                kind=event.kind,
+                direction="появился" if event.kind == "person" else "проехал",
+                confidence=event.confidence,
+                snapshot=event.snapshot,
+                x=event.x,
+                y=event.y,
+                w=event.w,
+                h=event.h,
+            )
+        )
+        existing.add(marker)
+    if pending:
+        file_path = visits_file or journal_path()
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = "".join(json.dumps(item.to_dict(), ensure_ascii=False) + "\n" for item in pending)
+        with _LOCK:
+            with file_path.open("a", encoding="utf-8") as handle:
+                handle.write(lines)
+    return len(pending)
 
 
 def daily_counts(events: list[VisitEvent], day: datetime | None = None) -> dict[str, int]:

@@ -126,6 +126,7 @@ def _run(argv: list[str] | None) -> int:
         window.activateWindow()
         log.info("Главное окно показано")
         window.start_runtime()
+    window.schedule_journal_backfill()
     window.schedule_startup_update_check()
     if not args.demo:
         save_settings(settings, config_path)

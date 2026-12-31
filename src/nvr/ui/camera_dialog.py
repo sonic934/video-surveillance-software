@@ -378,7 +378,7 @@ class CameraDialog(QDialog):
             self.channel_visit.insertRow(row)
             self.channel_visit.setItem(row, 0, QTableWidgetItem(channel.name))
             box = QCheckBox()
-            box.setChecked(bool(enabled[channel.index]) if channel.index < len(enabled) else False)
+            box.setChecked(bool(enabled[channel.index]) if channel.index < len(enabled) else True)
             self.channel_visit.setCellWidget(row, 1, box)
             line = lines[channel.index] if channel.index < len(lines) else VisitLine()
             if not isinstance(line, VisitLine):
@@ -424,6 +424,70 @@ class CameraDialog(QDialog):
         camera.channel_visit_lines = lines
         camera.channel_visit_zones = zones
 
+    def _fresh_channel_frame(self, row: int, detect: bool):
+        from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+
+        from nvr.mediaio import grab_rtsp_frame
+        from nvr.streams.crop import crop_frame
+
+        channels = self.camera.channels()
+        if row < 0 or row >= len(channels):
+            row = 0
+        if not channels:
+            QMessageBox.warning(self, "Кадр", "У камеры нет канала.")
+            return None
+        channel = channels[row]
+        progress = QProgressDialog("Беру свежий кадр канала…", "", 0, 0, self)
+        progress.setWindowTitle("Кадр")
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.show()
+        frame = None
+        provider = getattr(self, "frame_provider", None)
+        if callable(provider):
+            try:
+                frame = provider()
+            except Exception:
+                frame = None
+        if frame is None:
+            url = self.camera.sub_rtsp or self.camera.main_rtsp or self.sub_rtsp.text().strip() or self.main_rtsp.text().strip()
+            progress.setLabelText("Живого кадра нет, читаю RTSP…")
+            frame = self._grab_rtsp_off_gui(url, progress)
+        progress.close()
+        if frame is None or getattr(frame, "size", 0) == 0:
+            QMessageBox.warning(
+                self,
+                "Кадр",
+                "Не удалось получить свежий кадр. Проверьте, что камера онлайн, и повторите.",
+            )
+            return None
+        cropped = crop_frame(frame, channel.crop)
+        if cropped is None or cropped.size == 0:
+            QMessageBox.warning(self, "Кадр", "Кадр получен, но канал обрезать не удалось.")
+            return None
+        return cropped
+
+    def _grab_rtsp_off_gui(self, url: str, progress):
+        import threading
+
+        from PySide6.QtCore import QEventLoop
+        from nvr.mediaio import grab_rtsp_frame
+
+        box: dict = {}
+        loop = QEventLoop(self)
+
+        def _work() -> None:
+            try:
+                box["frame"] = grab_rtsp_frame(url)
+            except Exception:
+                box["frame"] = None
+            loop.quit()
+
+        threading.Thread(target=_work, name="camera-frame", daemon=True).start()
+        loop.exec()
+        progress.setLabelText("Кадр получен")
+        return box.get("frame")
+
     def _detect_cell(self, row: int, col: int) -> str:
         item = self.channel_detect.item(row, col)
         return item.text().strip() if item else ""
@@ -436,7 +500,9 @@ class CameraDialog(QDialog):
             row = 0
         if self.channel_detect.rowCount() == 0:
             return
-        frame = getattr(self, "preview_frame", None)
+        frame = self._fresh_channel_frame(row, detect=True)
+        if frame is None:
+            return
         dialog = VisitDrawDialog("Зона исключения", frame=frame, mode="zone", parent=self)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
@@ -455,7 +521,9 @@ class CameraDialog(QDialog):
             row = 0
         if self.channel_visit.rowCount() == 0:
             return
-        frame = getattr(self, "preview_frame", None)
+        frame = self._fresh_channel_frame(row, detect=False)
+        if frame is None:
+            return
         dialog = VisitDrawDialog("Линия прохода" if mode == "line" else "Зона прохода", frame=frame, mode=mode, parent=self)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return

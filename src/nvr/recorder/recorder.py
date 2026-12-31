@@ -180,6 +180,7 @@ class RecordJob:
         self.trackers: dict[str, IouTracker] = {}
         self.crossings: dict[str, CrossingDetector] = {}
         self.confirmers: dict[str, AlarmConfirmer] = {}
+        self._presence: dict[str, dict] = {}
         self._detect_prev: dict[str, object] = {}
         self._best_snap: dict[str, tuple[float, bytes, list]] = {}
         self.overlays: dict[str, list] = {}
@@ -731,7 +732,7 @@ class RecordJob:
             previous = self._detect_prev.get(channel.key)
             current, mask = motion_mask(previous, region)
             self._detect_prev[channel.key] = current
-            if getattr(self.settings, "detect_roi", True):
+            if getattr(self.settings, "detect_roi", True) and float(getattr(self.objects, "last_infer_ms", 0.0) or 0.0) < 220:
                 roi = motion_roi(mask)
                 if roi is not None:
                     try:
@@ -755,6 +756,7 @@ class RecordJob:
             confirmer = self.confirmers.setdefault(channel.key, AlarmConfirmer())
             tracks = confirmer.tracker.tracks
             confirmed = confirmer.update(channel.key, detections, mask, now)
+            self._log_presence(channel, frame, confirmer)
             self.overlays[channel.key] = [
                 (track.kind, track.detection.confidence, track.detection.x, track.detection.y, track.detection.w, track.detection.h, track.track_id)
                 for track in confirmer.tracker.tracks
@@ -770,6 +772,9 @@ class RecordJob:
                     ok, encoded = cv2.imencode(".jpg", drawn_now)
                     if ok:
                         self._best_snap[key] = (score, encoded.tobytes(), [best])
+                        if len(self._best_snap) > 32:
+                            for old in list(self._best_snap)[:-32]:
+                                del self._best_snap[old]
             if not confirmed:
                 continue
             _track, best = max(confirmed, key=lambda item: item[1].confidence)
@@ -851,6 +856,79 @@ class RecordJob:
                 fired.append(channel.key)
         return fired
 
+    def _log_presence(self, channel, frame, confirmer: AlarmConfirmer) -> None:
+        if not getattr(self.settings, "visit_journal", True):
+            return
+        now = datetime.now()
+        live: set[str] = set()
+        for track in confirmer.tracker.tracks:
+            if track.missed:
+                continue
+            best = track.best or track.detection
+            if track.hits < 2 and best.confidence < 0.60:
+                continue
+            key = f"{channel.key}:{track.track_id}"
+            live.add(key)
+            state = self._presence.get(key)
+            if state is None:
+                direction = "появился" if track.kind == "person" else "проехал"
+                event = save_visit_snapshot(
+                    VisitEvent(
+                        at=now.isoformat(timespec="seconds"),
+                        camera_id=self.camera.id,
+                        channel_key=channel.key,
+                        channel_name=channel.name,
+                        kind=track.kind,
+                        direction=direction,
+                        confidence=best.confidence,
+                        track_id=track.track_id,
+                        x=best.x,
+                        y=best.y,
+                        w=best.w,
+                        h=best.h,
+                    ),
+                    frame,
+                    channel.crop,
+                    [best],
+                )
+                append_visit(event)
+                self._presence[key] = {"started": now, "channel": channel, "kind": track.kind, "best": best}
+            else:
+                state["last"] = now
+                if best.confidence >= state["best"].confidence:
+                    state["best"] = best
+        prefix = channel.key + ":"
+        for key, state in list(self._presence.items()):
+            if not key.startswith(prefix) or key in live:
+                continue
+            started = state["started"]
+            ended = state.get("last") or now
+            best = state["best"]
+            append_visit(
+                save_visit_snapshot(
+                    VisitEvent(
+                        at=ended.isoformat(timespec="seconds"),
+                        camera_id=self.camera.id,
+                        channel_key=channel.key,
+                        channel_name=state["channel"].name,
+                        kind=state["kind"],
+                        direction="ушёл",
+                        confidence=best.confidence,
+                        track_id=int(key.rsplit(":", 1)[-1]),
+                        x=best.x,
+                        y=best.y,
+                        w=best.w,
+                        h=best.h,
+                        ended_at=ended.isoformat(timespec="seconds"),
+                        duration_seconds=max(0.0, (ended - started).total_seconds()),
+                    ),
+                    frame,
+                    channel.crop,
+                    [best],
+                )
+            )
+            del self._presence[key]
+
     def _notify_visit(self, event: VisitEvent) -> None:
         settings = self.notify_settings
         if not getattr(settings, "notify_visit", False):
@@ -865,12 +943,7 @@ class RecordJob:
                 jpeg = None
         kind = "человек" if event.kind == "person" else "транспорт"
         text = f"{event.channel_name}: {kind} {event.direction}"
-        threading.Thread(
-            target=self.notifier.send,
-            args=(settings, text, jpeg),
-            name="visit-notify",
-            daemon=True,
-        ).start()
+        self.notifier.send(settings, text, jpeg, confidence=event.confidence)
 
     def _notify(self, frame, channel, kind: str, confidence: float, detections=None, track_key: str = "", channel_key: str = "") -> None:
         settings = self.notify_settings
@@ -892,12 +965,7 @@ class RecordJob:
                 jpeg = None
         label = {"person": "человек", "vehicle": "транспорт", "motion": "движение"}.get(kind, kind)
         text = f"{channel.name}: {label}, уверенность {confidence:.2f}"
-        threading.Thread(
-            target=self.notifier.send,
-            args=(settings, text, jpeg),
-            name="alarm-notify",
-            daemon=True,
-        ).start()
+        self.notifier.send(settings, text, jpeg, confidence=confidence)
 
 
 class RecorderService:
@@ -933,6 +1001,7 @@ class RecorderService:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self.notifier.bind_settings(self.notify_settings)
         self._thread = threading.Thread(target=self._loop, name="recorder-service", daemon=True)
         self._thread.start()
 
@@ -1259,18 +1328,8 @@ class RecorderService:
                 jpeg = Path(snaps[-1].snapshot).read_bytes()
             except OSError:
                 jpeg = None
-        threading.Thread(
-            target=self.notifier.send,
-            args=(self.notify_settings, text, jpeg),
-            name="daily-summary",
-            daemon=True,
-        ).start()
+        self.notifier.send(self.notify_settings, text, jpeg)
 
     def _send_health_alert(self, text: str) -> None:
         settings = self.notify_settings
-        threading.Thread(
-            target=self.notifier.send,
-            args=(settings, text, None),
-            name="record-health-notify",
-            daemon=True,
-        ).start()
+        self.notifier.send(settings, text, None)

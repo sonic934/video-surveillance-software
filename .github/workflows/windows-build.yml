@@ -37,6 +37,13 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1
       - name: Build onedir
         run: pyinstaller --noconfirm --clean nvr.spec
+      - name: Bundled detection models
+        shell: pwsh
+        run: |
+          foreach ($name in @("yolov8n.onnx", "yolov8s.onnx")) {
+            $path = "dist\OnvifNvr\_internal\models\$name"
+            if (-not (Test-Path $path)) { throw "$name missing from package" }
+          }
       - name: Packaged ffmpeg accepts recording options
         env:
           PYTHONPATH: src

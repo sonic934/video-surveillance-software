@@ -389,7 +389,7 @@ def channel_visit_enabled(camera: Camera, index: int) -> bool:
     flags = camera.channel_visit_enabled or []
     if 0 <= index < len(flags):
         return bool(flags[index])
-    return False
+    return True
 
 
 def channel_visit_line(camera: Camera, index: int) -> VisitLine | None:
@@ -587,6 +587,7 @@ class AppSettings:
     autostart: bool = False
     close_to_tray: bool = True
     notify: dict = field(default_factory=dict)
+    visit_journal_default_on: bool = False
     remote_enabled: bool = False
     remote_port: int = 8765
     remote_token: str = ""
@@ -606,6 +607,7 @@ class AppSettings:
             "autostart": self.autostart,
             "close_to_tray": self.close_to_tray,
             "notify": dict(self.notify or {}),
+            "visit_journal_default_on": self.visit_journal_default_on,
             "remote_enabled": self.remote_enabled,
             "remote_port": self.remote_port,
             "remote_token": self.remote_token,
@@ -635,6 +637,7 @@ class AppSettings:
             autostart=bool(data.get("autostart", False)),
             close_to_tray=bool(data.get("close_to_tray", True)),
             notify=dict(data.get("notify") or {}),
+            visit_journal_default_on=bool(data.get("visit_journal_default_on", False)),
             remote_enabled=bool(data.get("remote_enabled", False)),
             remote_port=_remote_port(data.get("remote_port")),
             remote_token=str(data.get("remote_token") or ""),

@@ -34,6 +34,8 @@ hiddenimports = [
     "av.codec.hwaccel",
     "numpy",
     "requests",
+    "socks",
+    "sockshandler",
     "cryptography",
     "shiboken6",
     "PySide6.QtCore",

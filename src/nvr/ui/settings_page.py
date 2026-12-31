@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -62,6 +62,10 @@ def _hint(text: str) -> QLabel:
 class SettingsPage(QWidget):
     checkUpdatesRequested = Signal()
     testDetectionRequested = Signal()
+    usageReady = Signal(str)
+    notifyTestDone = Signal(str, bool, str)
+    modelStatus = Signal(str)
+    modelDownloadDone = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -189,12 +193,15 @@ class SettingsPage(QWidget):
         self.detect_overlay = QCheckBox("Показывать рамки и номера треков")
         self.btn_benchmark = QPushButton("Проверить скорость и выбрать модель")
         self.btn_benchmark.clicked.connect(self._benchmark_detect)
+        self.btn_download_model = QPushButton("Скачать YOLOv8s, если её нет")
+        self.btn_download_model.clicked.connect(self._download_accurate_model)
         smart_form.addRow("Модель", self.detect_model)
         smart_form.addRow("Ускорение", self.detect_backend)
         smart_form.addRow("Минимальный размер", self.detect_min_size)
         smart_form.addRow(self.detect_roi)
         smart_form.addRow(self.detect_overlay)
         smart_form.addRow(self.btn_benchmark)
+        smart_form.addRow(self.btn_download_model)
         self.detect_status = QLabel("Модель: ещё не проверялась")
         self.detect_status.setWordWrap(True)
         self.btn_test_detect = QPushButton("Проверить детекцию на текущем кадре")
@@ -218,6 +225,8 @@ class SettingsPage(QWidget):
         self.tg_token = QLineEdit()
         self.tg_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.tg_chat = QLineEdit()
+        self.tg_proxy = QLineEdit()
+        self.tg_proxy.setPlaceholderText("socks5://127.0.0.1:1080 или http://127.0.0.1:8080")
         self.vk_enabled = QCheckBox("VK")
         self.vk_token = QLineEdit()
         self.vk_token.setEchoMode(QLineEdit.EchoMode.Password)
@@ -239,7 +248,11 @@ class SettingsPage(QWidget):
         notify_form.addRow(self.tg_enabled)
         notify_form.addRow("Токен бота", self.tg_token)
         notify_form.addRow("Chat id", self.tg_chat)
+        notify_form.addRow("Прокси Telegram", self.tg_proxy)
         notify_form.addRow(self.btn_tg_test)
+        self.notify_status = QLabel("Каналы уведомлений: ещё не проверялись")
+        self.notify_status.setWordWrap(True)
+        notify_form.addRow("Состояние каналов", self.notify_status)
         notify_form.addRow(self.vk_enabled)
         notify_form.addRow("Токен сообщества", self.vk_token)
         notify_form.addRow("Peer id", self.vk_peer)
@@ -260,6 +273,9 @@ class SettingsPage(QWidget):
                 "Токены шифруются так же, как пароли камер. "
                 "Для Telegram создайте бота у @BotFather и напишите ему любое сообщение, затем укажите chat id. "
                 "Для VK нужен ключ сообщества с правом сообщений и peer id получателя. "
+                "Если Telegram недоступен, тревога остаётся в очереди на диске и уходит, когда связь вернётся, с пометкой «задержано». "
+                "Если VK настроен, пока Telegram молчит, та же тревога уходит в VK. "
+                "Прокси нужен, если Telegram открывается только через VPN или локальный SOCKS5/HTTP. "
                 "Если отмечены все камеры или список пуст, тревоги приходят со всех камер."
             )
         )
@@ -393,6 +409,10 @@ class SettingsPage(QWidget):
         layout.addStretch(1)
         scroll.setWidget(body)
         outer.addWidget(scroll)
+        self.usageReady.connect(self.usage_label_set)
+        self.notifyTestDone.connect(self._notify_test_done)
+        self.modelStatus.connect(self.detect_status_set)
+        self.modelDownloadDone.connect(lambda: self.btn_download_model.setEnabled(True))
 
     def load(self, settings: AppSettings) -> None:
         rec = settings.recording
@@ -422,6 +442,7 @@ class SettingsPage(QWidget):
         self.tg_enabled.setChecked(bool(notify.get("telegram_enabled")))
         self.tg_token.setText(str(notify.get("telegram_token") or ""))
         self.tg_chat.setText(str(notify.get("telegram_chat_id") or ""))
+        self.tg_proxy.setText(str(notify.get("telegram_proxy") or ""))
         self.vk_enabled.setChecked(bool(notify.get("vk_enabled")))
         self.vk_token.setText(str(notify.get("vk_token") or ""))
         self.vk_peer.setText(str(notify.get("vk_peer_id") or ""))
@@ -489,6 +510,7 @@ class SettingsPage(QWidget):
             "telegram_enabled": self.tg_enabled.isChecked(),
             "telegram_token": self.tg_token.text().strip(),
             "telegram_chat_id": self.tg_chat.text().strip(),
+            "telegram_proxy": self.tg_proxy.text().strip(),
             "vk_enabled": self.vk_enabled.isChecked(),
             "vk_token": self.vk_token.text().strip(),
             "vk_peer_id": self.vk_peer.text().strip(),
@@ -551,8 +573,25 @@ class SettingsPage(QWidget):
         return checked
 
     def refresh_usage(self, storage_path: str, quota_gb: float) -> None:
-        used = archive_usage_bytes(Path(storage_path)) if storage_path else 0
-        self.usage_label.setText(format_archive_usage(used, float(quota_gb)))
+        self.usage_label.setText("Архив: считаю объём…")
+        quota = float(quota_gb)
+
+        def _work() -> None:
+            used = archive_usage_bytes(Path(storage_path)) if storage_path else 0
+            self.usageReady.emit(format_archive_usage(used, quota))
+
+        import threading
+
+        threading.Thread(target=_work, name="settings-usage", daemon=True).start()
+
+    def usage_label_set(self, text: str) -> None:
+        self.usage_label.setText(text)
+
+    def detect_status_set(self, text: str) -> None:
+        self.detect_status.setText(text)
+
+    def set_notify_status(self, text: str) -> None:
+        self.notify_status.setText(text)
 
     def _show_gap_report(self) -> None:
         from nvr.recorder.gaps import format_gap_report
@@ -565,24 +604,78 @@ class SettingsPage(QWidget):
             self.storage.setText(path)
 
     def _test_telegram(self) -> None:
+        self._run_notify_test("Telegram", self._send_telegram_test)
+
+    def _send_telegram_test(self) -> None:
         from nvr.notify import send_telegram
 
-        try:
-            send_telegram(self.tg_token.text().strip(), self.tg_chat.text().strip(), "Проверка уведомлений OnvifNvr")
-        except Exception as exc:
-            QMessageBox.warning(self, "Telegram", str(exc))
-            return
-        QMessageBox.information(self, "Telegram", "Тестовое сообщение отправлено.")
+        send_telegram(
+            self.tg_token.text().strip(),
+            self.tg_chat.text().strip(),
+            "Проверка уведомлений OnvifNvr",
+            proxy=self.tg_proxy.text().strip(),
+        )
 
     def _test_vk(self) -> None:
+        self._run_notify_test("VK", self._send_vk_test)
+
+    def _send_vk_test(self) -> None:
         from nvr.notify import send_vk
 
-        try:
-            send_vk(self.vk_token.text().strip(), self.vk_peer.text().strip(), "Проверка уведомлений OnvifNvr")
-        except Exception as exc:
-            QMessageBox.warning(self, "VK", str(exc))
+        send_vk(self.vk_token.text().strip(), self.vk_peer.text().strip(), "Проверка уведомлений OnvifNvr")
+
+    def _run_notify_test(self, title: str, sender) -> None:
+        import threading
+
+        self.notify_status.setText(f"{title}: проверяю связь…")
+
+        def _work() -> None:
+            try:
+                sender()
+            except Exception as exc:
+                self.notifyTestDone.emit(title, False, str(exc))
+                return
+            self.notifyTestDone.emit(title, True, "")
+
+        threading.Thread(target=_work, name="notify-test", daemon=True).start()
+
+    def _notify_test_done(self, title: str, ok: bool, message: str) -> None:
+        if ok:
+            self.notify_status.setText(f"{title}: доступен")
+            QMessageBox.information(self, title, "Тестовое сообщение отправлено.")
             return
-        QMessageBox.information(self, "VK", "Тестовое сообщение отправлено.")
+        self.notify_status.setText(f"{title}: нет связи")
+        QMessageBox.warning(self, title, message)
+
+    def _download_accurate_model(self) -> None:
+        import threading
+
+        from nvr.detect.objects import download_model, find_model_file
+
+        if find_model_file("yolov8s") is not None:
+            self.detect_status.setText("YOLOv8s уже есть на диске.")
+            return
+        self.detect_status.setText("Скачиваю YOLOv8s…")
+        self.btn_download_model.setEnabled(False)
+
+        def _progress(done: int, total: int) -> None:
+            if total > 0:
+                text = f"Скачиваю YOLOv8s: {done * 100 // total}%"
+            else:
+                text = f"Скачиваю YOLOv8s: {done // (1024 * 1024)} МБ"
+            self.modelStatus.emit(text)
+
+        def _work() -> None:
+            try:
+                path = download_model("yolov8s", progress=_progress)
+            except Exception as exc:
+                self.modelStatus.emit(f"YOLOv8s не скачалась: {exc}")
+                self.modelDownloadDone.emit()
+                return
+            self.modelStatus.emit(f"YOLOv8s сохранена: {path}")
+            self.modelDownloadDone.emit()
+
+        threading.Thread(target=_work, name="model-download", daemon=True).start()
 
     def _browse_snap(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Папка снимков", self.snapshots.text())

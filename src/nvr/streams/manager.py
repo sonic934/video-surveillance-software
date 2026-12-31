@@ -107,7 +107,9 @@ class CameraStream:
                 )
                 self.decoders[url] = decoder
                 decoder.start()
-            elif decoder.status == "stopped":
+            elif decoder.status == "stopped" or not decoder.is_alive():
+                if not decoder.is_alive() and decoder.status != "stopped":
+                    log.warning("Поток %s: декодер остановился, запускаю снова", self.camera.name)
                 decoder.start()
         self._publish_status()
 

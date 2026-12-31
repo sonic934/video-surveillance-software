@@ -22,6 +22,8 @@ class ArchivePlayer:
         self.stream = None
         self._decoder = None
         self._seek_until: float | None = None
+        self._time_origin: float | None = None
+        self._need_keyframe = False
         self.segment: TimelineSegment | None = None
         self.position = datetime.now()
         self.fps = 15.0
@@ -45,6 +47,8 @@ class ArchivePlayer:
         self.stream = None
         self._decoder = None
         self._seek_until = None
+        self._time_origin = None
+        self._need_keyframe = False
         self.segment = None
 
     def seek(self, moment: datetime) -> bool:
@@ -154,6 +158,8 @@ class ArchivePlayer:
         self.segment = segment
         self.fps = fps
         self._seek_until = offset if offset > 0.04 else None
+        self._time_origin = None
+        self._need_keyframe = True
         # Seek только после загрузки контейнера и известной длительности.
         if offset > 0.04 and stream.time_base:
             try:
@@ -178,14 +184,22 @@ class ArchivePlayer:
         try:
             skipped = 0
             for frame in self._decoder:
-                seconds = _frame_seconds(frame, self.stream)
+                seconds = self._normalize_seconds(_frame_seconds(frame, self.stream))
                 if self._seek_until is not None and seconds is not None and seconds + 0.04 < self._seek_until:
                     skipped += 1
                     # Нельзя бесконечно декодировать на потоке интерфейса, если метка времени не догоняет цель.
                     if skipped < 2500:
                         continue
+                if self._need_keyframe and not bool(getattr(frame, "key_frame", False)) and skipped < 12:
+                    skipped += 1
+                    continue
+                self._need_keyframe = False
                 self._seek_until = None
                 image = frame.to_ndarray(format="bgr24")
+                if _frame_is_blank(image) and skipped < 24:
+                    skipped += 1
+                    self._need_keyframe = True
+                    continue
                 if seconds is not None:
                     self.position = self.segment.started_at + timedelta(seconds=max(0.0, seconds))
                 else:
@@ -198,6 +212,16 @@ class ArchivePlayer:
         if nxt is None or not self._open_at(nxt, nxt.started_at):
             return self.last_frame
         return self._read_av()
+
+    def _normalize_seconds(self, seconds: float | None) -> float | None:
+        if seconds is None:
+            return None
+        # Запись с wallclock даёт метки около текущего времени, а не смещение от начала файла.
+        if seconds > 24 * 3600:
+            if self._time_origin is None:
+                self._time_origin = seconds
+            return max(0.0, seconds - self._time_origin)
+        return seconds
 
     def _position_from_capture(self) -> datetime:
         if self.capture is None or self.segment is None:
@@ -229,6 +253,13 @@ class ArchivePlayer:
             if item.path == segment.path and index > 0:
                 return self.segments[index - 1]
         return None
+
+
+def _frame_is_blank(frame: np.ndarray) -> bool:
+    if frame is None or frame.size == 0:
+        return True
+    sample = frame[::8, ::8]
+    return float(sample.mean()) > 245.0 and float(sample.std()) < 8.0
 
 
 def _frame_seconds(frame, stream) -> float | None:

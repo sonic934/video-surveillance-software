@@ -44,6 +44,22 @@ MODEL_FILES = {
     "yolov8n": "yolov8n.onnx",
     "yolov8s": "yolov8s.onnx",
 }
+MODEL_URLS = {
+    "yolov8n": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n.onnx",
+    "yolov8s": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8s.onnx",
+}
+MODEL_MIN_BYTES = {
+    "yolov8n": 5_000_000,
+    "yolov8s": 20_000_000,
+}
+
+
+def user_model_dir() -> Path:
+    from nvr.paths import app_data_dir
+
+    path = app_data_dir() / "models"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def model_candidates(model_name: str = "yolov8n") -> list[Path]:
@@ -51,6 +67,7 @@ def model_candidates(model_name: str = "yolov8n") -> list[Path]:
     here = Path(__file__).resolve()
     exe_dir = Path(sys.executable).resolve().parent
     roots = [
+        user_model_dir(),
         exe_dir / "models",
         exe_dir / "_internal" / "models",
         exe_dir,
@@ -80,15 +97,56 @@ def load_onnx_net(path: Path):
     return cv2.dnn.readNetFromONNX(buffer)
 
 
-def find_model(model_name: str = "yolov8n") -> Path | None:
+def find_model_file(model_name: str = "yolov8n") -> Path | None:
+    minimum = MODEL_MIN_BYTES.get(model_name, 1000)
     for path in model_candidates(model_name):
-        if path.is_file() and path.stat().st_size > 1000:
+        if path.is_file() and path.stat().st_size > minimum:
             return path
+    return None
+
+
+def find_model(model_name: str = "yolov8n") -> Path | None:
+    found = find_model_file(model_name)
+    if found is not None:
+        return found
     if model_name != "yolov8n":
         log.warning("Модель %s не найдена, остаётся yolov8n", model_name)
         return find_model("yolov8n")
     log.warning("Модель детекции yolov8n.onnx не найдена. Проверены: %s", "; ".join(str(p) for p in model_candidates()))
     return None
+
+
+def download_model(model_name: str, progress=None) -> Path:
+    """Скачивает ONNX в каталог данных пользователя. progress(done, total) необязателен."""
+    import requests
+
+    if model_name not in MODEL_URLS:
+        raise ValueError(f"неизвестная модель {model_name}")
+    existing = find_model_file(model_name)
+    if existing is not None:
+        return existing
+    dest = user_model_dir() / MODEL_FILES[model_name]
+    tmp = dest.with_suffix(".part")
+    url = MODEL_URLS[model_name]
+    log.info("Скачиваю модель %s", model_name)
+    with requests.get(url, stream=True, timeout=(8, 60)) as response:
+        response.raise_for_status()
+        total = int(response.headers.get("Content-Length") or 0)
+        done = 0
+        with tmp.open("wb") as handle:
+            for chunk in response.iter_content(chunk_size=1024 * 256):
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                done += len(chunk)
+                if progress is not None:
+                    progress(done, total)
+    if tmp.stat().st_size < MODEL_MIN_BYTES.get(model_name, 1000):
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"файл модели {model_name} слишком короткий")
+    tmp.replace(dest)
+    log.info("Модель %s сохранена: %s", model_name, dest)
+    return dest
 
 
 def kind_for_class(class_id: int) -> str | None:
@@ -115,7 +173,14 @@ def point_in_zones(cx: float, cy: float, zones: list[CropRect] | None) -> bool:
 class ObjectDetector:
     def __init__(self, model_path: Path | None = None, model_name: str = "yolov8n", backend: str = "cpu") -> None:
         self.model_name = model_name if model_name in MODEL_FILES else "yolov8n"
-        self.model_path = model_path or find_model(self.model_name)
+        exact = model_path or find_model_file(self.model_name)
+        if exact is None and self.model_name != "yolov8n":
+            log.warning("Модель %s не найдена, остаётся yolov8n", self.model_name)
+            self.model_name = "yolov8n"
+            exact = find_model("yolov8n")
+        elif exact is None:
+            exact = find_model("yolov8n")
+        self.model_path = exact
         self.backend = "cpu"
         self._net = None
         # cv2.dnn.Net хранит общие буферы графа: setInput и forward нельзя вызывать из двух потоков.
@@ -276,7 +341,7 @@ def benchmark_detector(model_name: str = "yolov8n", backend: str = "cpu", repeat
 def recommend_model(cpu_budget_ms: float = 180.0) -> str:
     """YOLOv8s точнее, но на слабом процессоре оставляем YOLOv8n."""
     fast = benchmark_detector("yolov8n", "cpu", repeats=2)
-    if find_model("yolov8s") is None or not (Path(str(find_model("yolov8s"))).name == "yolov8s.onnx"):
+    if find_model_file("yolov8s") is None:
         return "yolov8n"
     accurate = benchmark_detector("yolov8s", "cpu", repeats=2)
     if accurate.get("ok") and float(accurate.get("ms") or 9999) <= cpu_budget_ms:
