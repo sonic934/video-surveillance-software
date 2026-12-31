@@ -45,6 +45,7 @@ class JournalWidget(QWidget):
         self.kind.addItem("Все типы", "")
         self.kind.addItem("Человек", "person")
         self.kind.addItem("Транспорт", "vehicle")
+        self.kind.addItem("Громкий звук", "sound")
         self.direction = QComboBox()
         self.direction.addItem("Все направления", "")
         for item in ("появился", "ушёл", "проехал", "вошёл", "вышел", "заехал", "выехал"):
@@ -130,7 +131,7 @@ class JournalWidget(QWidget):
         for event in reversed(events):
             moment = visit_moment(event)
             stamp = moment.strftime("%d.%m %H:%M:%S") if moment else event.at
-            kind = "человек" if event.kind == "person" else "транспорт"
+            kind = {"person": "человек", "vehicle": "транспорт", "sound": "звук"}.get(event.kind, event.kind)
             item = QListWidgetItem(f"{stamp}  {event.channel_name}: {kind} {event.direction}")
             item.setData(Qt.ItemDataRole.UserRole, event)
             self.list.addItem(item)

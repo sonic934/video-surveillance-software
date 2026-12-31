@@ -77,6 +77,20 @@ from nvr.winproc import hidden_kwargs
 log = logging.getLogger(__name__)
 
 
+def _audio_failed(text: str) -> bool:
+    lowered = (text or "").lower()
+    markers = (
+        "audio",
+        "aac",
+        "pcm_alaw",
+        "pcm_mulaw",
+        "could not find codec",
+        "error initializing output stream",
+        "invalid audio",
+    )
+    return any(marker in lowered for marker in markers)
+
+
 @dataclass
 class RecordTarget:
     key: str
@@ -170,6 +184,8 @@ class RecordJob:
         self._detect_at: dict[str, float] = {}
         self._ffmpeg_exe = ""
         self._option_error = ""
+        self._audio_disabled = False
+        self._audio_codec: str | None = None
         self.health = HEALTH_OFF
         self._output_day = ""
         self._started_mono = 0.0
@@ -266,6 +282,7 @@ class RecordJob:
                 return
             self._ffmpeg_exe = ffmpeg
             self._option_error = ""
+            audio_codec = self._audio_codec_for_record()
             directory = self.output_dir()
             self._output_day = directory.name
             ext = "mp4" if self.settings.container == "mp4" else "mkv"
@@ -277,6 +294,7 @@ class RecordJob:
                     pattern,
                     segment_seconds=max(1, int(self.settings.segment_minutes) * 60),
                     container=self.settings.container,
+                    audio_codec=audio_codec,
                 )
             else:
                 pattern = str(directory / f"{self.camera.id}_ch{self.target.channel_index}_%Y%m%d_%H%M%S.{ext}")
@@ -288,6 +306,7 @@ class RecordJob:
                     crop=self.target.crop or CropRect(),
                     encoder=self.encoder,
                     container=self.settings.container,
+                    audio_codec=audio_codec,
                 )
             try:
                 self.process = subprocess.Popen(
@@ -347,9 +366,17 @@ class RecordJob:
                 crop=self.target.crop or CropRect(),
                 encoder=encoder,
                 container=self.settings.container,
+                audio_codec=self._audio_codec_for_record(),
             )
         else:
-            command = build_record_command(ffmpeg, self.target.url, pattern, 5, self.settings.container)
+            command = build_record_command(
+                ffmpeg,
+                self.target.url,
+                pattern,
+                5,
+                self.settings.container,
+                audio_codec=self._audio_codec_for_record(),
+            )
         try:
             self._preroll = subprocess.Popen(
                 command,
@@ -439,6 +466,19 @@ class RecordJob:
                 continue
             write_kind(path, self.target.kind)
 
+    def _audio_codec_for_record(self) -> str | None:
+        if self._audio_disabled or not getattr(self.camera, "record_audio", True):
+            return None
+        from nvr.audio import probe_audio
+
+        info = probe_audio(self.target.url)
+        self.camera.audio_status = info.label()
+        if not info.present:
+            log.info("Запись %s: %s", self.target.name, info.label())
+            return None
+        self._audio_codec = info.codec
+        return info.codec
+
     def poll(self) -> None:
         with self._lock:
             proc = self.process
@@ -472,6 +512,11 @@ class RecordJob:
                 self.health = HEALTH_ERROR
                 self._retry_after = time.time() + retry_in
             self._open_gap(err)
+            if self._audio_codec and ran_for < 8 and _audio_failed(err):
+                log.warning("Запись %s: звук сорвался, дальше только видео", self.target.name)
+                self._audio_disabled = True
+                self._audio_codec = None
+                self._retry_after = time.time() + 0.3
             if not rejected and self.target.encode and self.encoder != "libx264" and ran_for < 8:
                 log.warning("Аппаратный кодировщик %s не удержал запись, дальше libx264", self.encoder)
                 from nvr.recorder import ffmpeg as ffmpeg_mod
@@ -1143,6 +1188,33 @@ class RecorderService:
                     job._want_recording = False
         self.start()
         self._wake.set()
+
+    def note_loud_sound(self, camera_id: str, channel) -> None:
+        now = time.time()
+        if now - getattr(self, "_loud_at", 0.0) < 20:
+            return
+        self._loud_at = now
+        with self._jobs_lock:
+            jobs = [job for job in self.jobs.values() if job.target.camera_id == camera_id]
+        for job in jobs:
+            job.motion_until = max(job.motion_until, now + max(3, int(self.settings.motion_post_seconds or 20)))
+            job._want_recording = True
+        try:
+            from nvr.journal import VisitEvent, append_visit
+
+            append_visit(
+                VisitEvent(
+                    at=datetime.now().isoformat(timespec="seconds"),
+                    camera_id=camera_id,
+                    channel_key=channel.key,
+                    channel_name=channel.name,
+                    kind="sound",
+                    direction="громкий звук",
+                )
+            )
+        except Exception:
+            log.exception("Не удалось записать громкий звук в журнал")
+        log.info("Громкий звук: %s", channel.name)
 
     def on_frame(self, camera_id: str, frame) -> list[str]:
         fired: list[str] = []

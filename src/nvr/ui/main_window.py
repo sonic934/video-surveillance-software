@@ -486,6 +486,9 @@ class MainWindow(QMainWindow):
         self.grid.channelSelected.connect(self._select_channel)
         self.grid.channelActivated.connect(self._toggle_enlarge)
         self.grid.contextMenuRequested.connect(self._tile_context_menu)
+        self.grid.speakerClicked.connect(self._toggle_live_sound)
+        self._live_audio = None
+        self._audible_key = ""
         body.addWidget(self.grid, 1)
 
         self.ptz = PtzPanel()
@@ -647,6 +650,38 @@ class MainWindow(QMainWindow):
     def _on_status_thread(self, camera_id: str, status: str) -> None:
         self.bridge.statusReady.emit(camera_id, status)
 
+    def _toggle_live_sound(self, key: str) -> None:
+        from nvr.audio import StreamAudio
+
+        if self._audible_key == key:
+            self._stop_live_sound()
+            return
+        self._stop_live_sound()
+        camera, _channel = self.channel_by_key(key)
+        if camera is None:
+            return
+        url = camera.sub_rtsp or camera.main_rtsp
+        if not url:
+            return
+        audio = StreamAudio(url)
+        audio.start()
+        self._live_audio = audio
+        self._audible_key = key
+        tile = self.grid.tile(key)
+        if tile is not None:
+            tile.set_audible(True)
+
+    def _stop_live_sound(self) -> None:
+        audio = self._live_audio
+        self._live_audio = None
+        key = self._audible_key
+        self._audible_key = ""
+        if audio is not None:
+            audio.stop()
+        tile = self.grid.tile(key) if key else None
+        if tile is not None:
+            tile.set_audible(False)
+
     def _poll_frames(self) -> None:
         live = self.stack.currentIndex() == 0
         self._publish_tile_targets(live)
@@ -654,9 +689,31 @@ class MainWindow(QMainWindow):
         for key in self.presenter.take_motion():
             self.motion_flags[key] = now + 2.0
         if not live:
+            self._stop_live_sound()
             return
+        self._update_live_sound()
         for camera in self.settings.cameras:
             self._render_camera_frame(camera)
+
+    def _update_live_sound(self) -> None:
+        audio = self._live_audio
+        if audio is None or not self._audible_key:
+            return
+        tile = self.grid.tile(self._audible_key)
+        if tile is not None:
+            tile.set_audible(True, audio.level_db)
+        if audio.error and tile is not None:
+            tile.set_audible(False)
+            tile.status = audio.error
+        if not getattr(self.settings.recording, "loud_sound", False):
+            return
+        threshold = float(getattr(self.settings.recording, "loud_sound_db", -18.0) or -18.0)
+        if audio.level_db < threshold:
+            return
+        camera, channel = self.channel_by_key(self._audible_key)
+        if camera is None or channel is None:
+            return
+        self.recorder.note_loud_sound(camera.id, channel)
 
     def _publish_tile_targets(self, live: bool) -> None:
         if not live:

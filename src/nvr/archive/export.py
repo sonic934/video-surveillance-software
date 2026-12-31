@@ -71,6 +71,8 @@ def export_interval(
         command.insert(-1, "-preset")
         command.insert(-1, "veryfast")
         # Rebuild with re-encode: replace trailing copy args.
+        from nvr.audio import probe_audio
+
         command = [
             ffmpeg,
             "-hide_banner",
@@ -91,9 +93,12 @@ def export_interval(
             "libx264",
             "-preset",
             "veryfast",
-            "-an",
-            str(dest),
         ]
+        if probe_audio(str(chosen[0].path)).present:
+            command += ["-c:a", "aac", "-b:a", "64k"]
+        else:
+            command += ["-an"]
+        command.append(str(dest))
         result = subprocess.run(
             command,
             stdin=subprocess.DEVNULL,

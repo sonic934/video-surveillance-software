@@ -13,6 +13,7 @@ class LiveGrid(QWidget):
     channelSelected = Signal(str)
     channelActivated = Signal(str)
     contextMenuRequested = Signal(str, object)
+    speakerClicked = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -87,6 +88,7 @@ class LiveGrid(QWidget):
                 tile.clicked.connect(self._on_click)
                 tile.doubleClicked.connect(self._on_double)
                 tile.contextMenuRequested.connect(self.contextMenuRequested.emit)
+                tile.speakerClicked.connect(self.speakerClicked.emit)
                 self.tiles[channel.key] = tile
                 self._grid.addWidget(tile, row, col)
             else:

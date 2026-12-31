@@ -200,6 +200,8 @@ class Camera:
     channel_visit_enabled: list[bool] = field(default_factory=list)
     channel_visit_lines: list[VisitLine] = field(default_factory=list)
     channel_visit_zones: list[CropRect] = field(default_factory=list)
+    record_audio: bool = True
+    audio_status: str = ""
 
     def records_per_channel(self) -> bool:
         return self.split_mode != SPLIT_NONE and self.record_layout == RECORD_CHANNELS
@@ -492,6 +494,8 @@ class RecordingSettings:
     stall_seconds: int = 20
     stall_alert_seconds: int = 30
     prevent_sleep: bool = True
+    loud_sound: bool = False
+    loud_sound_db: float = -18.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

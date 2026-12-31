@@ -563,7 +563,19 @@ class PlaybackWidget(QWidget):
         self.grid_box.setMinimumWidth(100)
         self.grid_box.currentIndexChanged.connect(self._layout_changed)
         transport.addWidget(self.grid_box)
+        self.btn_mute = QPushButton("Звук")
+        self.btn_mute.setCheckable(True)
+        self.btn_mute.setChecked(True)
+        self.btn_mute.toggled.connect(self._toggle_archive_sound)
+        self.volume = QSlider(Qt.Orientation.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setValue(80)
+        self.volume.setFixedWidth(90)
+        self.volume.valueChanged.connect(self._set_archive_volume)
+        transport.addWidget(self.btn_mute)
+        transport.addWidget(self.volume)
         center.addWidget(transport_bar)
+        self._archive_audio = None
 
         timeline_panel = QWidget()
         timeline_panel.setObjectName("TimelinePanel")
@@ -892,20 +904,62 @@ class PlaybackWidget(QWidget):
                     tile.timestamp = stamp.strftime("%d.%m.%Y %H:%M:%S")
         self.timeline.set_playhead(self.playhead)
         self.timeline_clock.setText(self.playhead.strftime("%H:%M:%S"))
+        if self.playing:
+            self._start_archive_audio()
 
     def toggle_play(self) -> None:
         self.playing = not self.playing
         set_button_icon(self.btn_play, "pause" if self.playing else "play", "#22d3ee", 24)
         if self.playing:
             self._timer.start(self._interval_ms())
+            self._start_archive_audio()
         else:
             self._timer.stop()
+            self._stop_archive_audio()
 
     def stop(self) -> None:
         self.playing = False
         self._timer.stop()
         set_button_icon(self.btn_play, "play", "#22d3ee", 24)
         self._close_players_async()
+        self._stop_archive_audio()
+
+    def _toggle_archive_sound(self, enabled: bool) -> None:
+        self.btn_mute.setText("Звук" if enabled else "Без звука")
+        if self._archive_audio is not None:
+            self._archive_audio.output.muted = not enabled
+        if enabled and self.playing:
+            self._start_archive_audio()
+        elif not enabled:
+            self._stop_archive_audio()
+
+    def _set_archive_volume(self, value: int) -> None:
+        if self._archive_audio is not None:
+            self._archive_audio.output.volume = max(0.0, min(1.0, value / 100.0))
+
+    def _start_archive_audio(self) -> None:
+        if not self.btn_mute.isChecked() or not self.cells:
+            return
+        index = min(max(0, self.selected_index), len(self.cells) - 1)
+        player = self.cells[index]["player"]
+        segment = getattr(player, "segment", None)
+        if segment is None:
+            return
+        from nvr.audio import StreamAudio
+
+        self._stop_archive_audio()
+        offset = max(0.0, (player.position - segment.started_at).total_seconds())
+        audio = StreamAudio(str(segment.path))
+        audio.output.volume = self.volume.value() / 100.0
+        audio.output.muted = not self.btn_mute.isChecked()
+        audio.start(offset)
+        self._archive_audio = audio
+
+    def _stop_archive_audio(self) -> None:
+        audio = self._archive_audio
+        self._archive_audio = None
+        if audio is not None:
+            audio.stop()
 
     def _close_players_async(self) -> None:
         players = list(self.players)
