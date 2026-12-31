@@ -139,6 +139,16 @@ def parse_profiles(xml: str | bytes) -> list[MediaProfile]:
                     height = int(find_text(resolution, "Height") or 0)
                 except ValueError:
                     width, height = 0, 0
+        audio_encoding = ""
+        audio_source = ""
+        audio_encoder_token = ""
+        audio_encoder = find_first(element, "AudioEncoderConfiguration")
+        if audio_encoder is not None:
+            audio_encoding = find_text(audio_encoder, "Encoding")
+            audio_encoder_token = attr_or_child(audio_encoder, "token")
+        audio_src = find_first(element, "AudioSourceConfiguration")
+        if audio_src is not None:
+            audio_source = attr_or_child(audio_src, "token") or find_text(audio_src, "SourceToken")
         profiles.append(
             MediaProfile(
                 token=token,
@@ -146,6 +156,9 @@ def parse_profiles(xml: str | bytes) -> list[MediaProfile]:
                 width=width,
                 height=height,
                 encoding=encoding,
+                audio_encoding=audio_encoding,
+                audio_source=audio_source,
+                audio_encoder_token=audio_encoder_token,
             )
         )
     return profiles

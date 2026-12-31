@@ -187,6 +187,97 @@ class OnvifClient:
         )
         return parse_profiles(_tostring(root))
 
+    def get_audio_sources(self) -> list[str]:
+        try:
+            root = self.soap.call(
+                self.media_url or self.device_url,
+                "http://www.onvif.org/ver10/media/wsdl/GetAudioSources",
+                "<trt:GetAudioSources/>",
+            )
+        except OnvifError as exc:
+            log.info("ONVIF GetAudioSources: %s", exc)
+            return []
+        from nvr.onvif.parse import iter_by_name, attr_or_child
+
+        tokens = []
+        for element in iter_by_name(root, "AudioSources"):
+            token = attr_or_child(element, "token")
+            if token:
+                tokens.append(token)
+        log.info("ONVIF источники звука: %s", ", ".join(tokens) or "нет")
+        return tokens
+
+    def get_audio_encoder_configurations(self) -> list[tuple[str, str]]:
+        try:
+            root = self.soap.call(
+                self.media_url or self.device_url,
+                "http://www.onvif.org/ver10/media/wsdl/GetAudioEncoderConfigurations",
+                "<trt:GetAudioEncoderConfigurations/>",
+            )
+        except OnvifError as exc:
+            log.info("ONVIF GetAudioEncoderConfigurations: %s", exc)
+            return []
+        from nvr.onvif.parse import find_text, iter_by_name, attr_or_child
+
+        found = []
+        for element in iter_by_name(root, "Configurations"):
+            token = attr_or_child(element, "token")
+            encoding = find_text(element, "Encoding")
+            if token:
+                found.append((token, encoding))
+        log.info("ONVIF кодировщики звука: %s", ", ".join(f"{token}:{encoding or '?'}" for token, encoding in found) or "нет")
+        return found
+
+    def compatible_audio_tokens(self, profile_token: str) -> tuple[list[str], list[str]]:
+        encoders: list[str] = []
+        sources: list[str] = []
+        try:
+            root = self.soap.call(
+                self.media_url or self.device_url,
+                "http://www.onvif.org/ver10/media/wsdl/GetCompatibleAudioEncoderConfigurations",
+                f"<trt:GetCompatibleAudioEncoderConfigurations><trt:ProfileToken>{escape(profile_token)}</trt:ProfileToken></trt:GetCompatibleAudioEncoderConfigurations>",
+            )
+            from nvr.onvif.parse import iter_by_name, attr_or_child
+
+            encoders = [attr_or_child(element, "token") for element in iter_by_name(root, "Configurations")]
+            encoders = [token for token in encoders if token]
+        except OnvifError as exc:
+            log.info("ONVIF совместимые кодировщики звука для %s: %s", profile_token, exc)
+        try:
+            root = self.soap.call(
+                self.media_url or self.device_url,
+                "http://www.onvif.org/ver10/media/wsdl/GetCompatibleAudioSourceConfigurations",
+                f"<trt:GetCompatibleAudioSourceConfigurations><trt:ProfileToken>{escape(profile_token)}</trt:ProfileToken></trt:GetCompatibleAudioSourceConfigurations>",
+            )
+            from nvr.onvif.parse import iter_by_name, attr_or_child
+
+            sources = [attr_or_child(element, "token") for element in iter_by_name(root, "Configurations")]
+            sources = [token for token in sources if token]
+        except OnvifError as exc:
+            log.info("ONVIF совместимые источники звука для %s: %s", profile_token, exc)
+        return encoders, sources
+
+    def add_audio_to_profile(self, profile_token: str, encoder_token: str = "", source_token: str = "") -> None:
+        if source_token:
+            self.soap.call(
+                self.media_url or self.device_url,
+                "http://www.onvif.org/ver10/media/wsdl/AddAudioSourceConfiguration",
+                "<trt:AddAudioSourceConfiguration>"
+                f"<trt:ProfileToken>{escape(profile_token)}</trt:ProfileToken>"
+                f"<trt:ConfigurationToken>{escape(source_token)}</trt:ConfigurationToken>"
+                "</trt:AddAudioSourceConfiguration>",
+            )
+        if encoder_token:
+            self.soap.call(
+                self.media_url or self.device_url,
+                "http://www.onvif.org/ver10/media/wsdl/AddAudioEncoderConfiguration",
+                "<trt:AddAudioEncoderConfiguration>"
+                f"<trt:ProfileToken>{escape(profile_token)}</trt:ProfileToken>"
+                f"<trt:ConfigurationToken>{escape(encoder_token)}</trt:ConfigurationToken>"
+                "</trt:AddAudioEncoderConfiguration>",
+            )
+        log.info("ONVIF: в профиль %s добавлен звук encoder=%s source=%s", profile_token, encoder_token or "-", source_token or "-")
+
     def get_stream_uri(self, profile_token: str) -> str:
         body = f"""
         <trt:GetStreamUri>

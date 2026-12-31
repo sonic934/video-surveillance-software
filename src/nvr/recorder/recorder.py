@@ -186,6 +186,10 @@ class RecordJob:
         self._option_error = ""
         self._audio_disabled = False
         self._audio_codec: str | None = None
+        self._audio_url = ""
+        self._audio_searching = False
+        self._audio_restart = False
+        self._audio_checked_at = 0.0
         self.health = HEALTH_OFF
         self._output_day = ""
         self._started_mono = 0.0
@@ -282,7 +286,7 @@ class RecordJob:
                 return
             self._ffmpeg_exe = ffmpeg
             self._option_error = ""
-            audio_codec = self._audio_codec_for_record()
+            audio_codec, audio_url = self._audio_for_record()
             directory = self.output_dir()
             self._output_day = directory.name
             ext = "mp4" if self.settings.container == "mp4" else "mkv"
@@ -295,6 +299,7 @@ class RecordJob:
                     segment_seconds=max(1, int(self.settings.segment_minutes) * 60),
                     container=self.settings.container,
                     audio_codec=audio_codec,
+                    audio_url=audio_url,
                 )
             else:
                 pattern = str(directory / f"{self.camera.id}_ch{self.target.channel_index}_%Y%m%d_%H%M%S.{ext}")
@@ -307,6 +312,7 @@ class RecordJob:
                     encoder=self.encoder,
                     container=self.settings.container,
                     audio_codec=audio_codec,
+                    audio_url=audio_url,
                 )
             try:
                 self.process = subprocess.Popen(
@@ -366,7 +372,8 @@ class RecordJob:
                 crop=self.target.crop or CropRect(),
                 encoder=encoder,
                 container=self.settings.container,
-                audio_codec=self._audio_codec_for_record(),
+                audio_codec=self._audio_for_record()[0],
+                audio_url=self._audio_for_record()[1],
             )
         else:
             command = build_record_command(
@@ -375,7 +382,8 @@ class RecordJob:
                 pattern,
                 5,
                 self.settings.container,
-                audio_codec=self._audio_codec_for_record(),
+                audio_codec=self._audio_for_record()[0],
+                audio_url=self._audio_for_record()[1],
             )
         try:
             self._preroll = subprocess.Popen(
@@ -466,18 +474,44 @@ class RecordJob:
                 continue
             write_kind(path, self.target.kind)
 
-    def _audio_codec_for_record(self) -> str | None:
+    def _audio_for_record(self) -> tuple[str | None, str]:
+        """Видео стартует сразу. Звук подключается, когда фоновый поиск его найдёт."""
         if self._audio_disabled or not getattr(self.camera, "record_audio", True):
-            return None
-        from nvr.audio import probe_audio
+            return None, ""
+        if self._audio_codec:
+            return self._audio_codec, self._audio_url or self.target.url
+        self._start_audio_search()
+        return None, ""
 
-        info = probe_audio(self.target.url)
-        self.camera.audio_status = info.label()
-        if not info.present:
-            log.info("Запись %s: %s", self.target.name, info.label())
-            return None
-        self._audio_codec = info.codec
-        return info.codec
+    def _start_audio_search(self) -> None:
+        if self._audio_searching:
+            return
+        if self._audio_checked_at and time.time() - self._audio_checked_at < 120:
+            return
+        self._audio_searching = True
+
+        def _work() -> None:
+            try:
+                from nvr.audio import find_camera_audio
+
+                info = find_camera_audio(self.camera, self.target.url)
+                self.camera.audio_status = info.label()
+                self._audio_checked_at = time.time()
+                if info.present:
+                    self._audio_codec = info.codec
+                    self._audio_url = info.url or self.target.url
+                    self.camera.audio_rtsp = self._audio_url
+                    log.info("Запись %s: найден звук %s на %s", self.target.name, info.codec, info.url)
+                    if self.process is not None and self.process.poll() is None:
+                        self._audio_restart = True
+                else:
+                    log.info("Запись %s: %s", self.target.name, info.label())
+            except Exception:
+                log.exception("Поиск звука %s не удался", self.target.name)
+            finally:
+                self._audio_searching = False
+
+        threading.Thread(target=_work, name=f"audio-search-{self.target.key}", daemon=True).start()
 
     def poll(self) -> None:
         with self._lock:
@@ -524,6 +558,11 @@ class RecordJob:
                 ffmpeg_mod._ENCODER_CACHE["choice"] = (self.encode_ffmpeg or find_ffmpeg(), "libx264")
                 self.encoder = "libx264"
                 self._retry_after = time.time() + 1
+        if self._audio_restart and self.process is not None and self.process.poll() is None:
+            log.info("Запись %s: звук найден, перезапускаю сегмент уже со звуком", self.target.name)
+            self._audio_restart = False
+            self.stop()
+            self._retry_after = time.time() + 0.2
         if (
             self._want_recording
             and self.mode in ("continuous", "both")

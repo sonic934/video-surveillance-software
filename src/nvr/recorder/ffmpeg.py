@@ -315,6 +315,7 @@ def build_record_command(
     segment_seconds: int,
     container: str = "mkv",
     audio_codec: str | None = None,
+    audio_url: str = "",
 ) -> list[str]:
     container = "mp4" if container == "mp4" else "mkv"
     command = [
@@ -330,15 +331,22 @@ def build_record_command(
         command += ["-re", "-stream_loop", "-1"]
     from nvr.audio import audio_encode_args
 
+    separate_audio = bool(audio_codec and audio_url and audio_url != rtsp_url)
     command += [
         "-i",
         rtsp_url,
+    ]
+    if separate_audio:
+        if str(audio_url).lower().startswith("rtsp://"):
+            command += rtsp_input_args(ffmpeg)
+        command += ["-i", audio_url]
+    command += [
         "-map",
         "0:v:0",
         "-c:v",
         "copy",
     ]
-    command += audio_encode_args(audio_codec)
+    command += audio_encode_args(audio_codec, 1 if separate_audio else 0)
     command += [
         "-avoid_negative_ts",
         "make_zero",
@@ -367,6 +375,7 @@ def build_channel_record_command(
     encoder: str,
     container: str = "mkv",
     audio_codec: str | None = None,
+    audio_url: str = "",
 ) -> list[str]:
     """Пишет один виртуальный канал: обрезка кадра и перекодирование."""
     container = "mp4" if container == "mp4" else "mkv"
@@ -381,9 +390,16 @@ def build_channel_record_command(
         command += _resilient_input_args()
     elif not str(source_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
+    separate_audio = bool(audio_codec and audio_url and audio_url != source_url)
     command += [
         "-i",
         source_url,
+    ]
+    if separate_audio:
+        if str(audio_url).lower().startswith("rtsp://"):
+            command += rtsp_input_args(ffmpeg)
+        command += ["-i", audio_url]
+    command += [
         "-map",
         "0:v:0",
         "-vf",
@@ -392,7 +408,7 @@ def build_channel_record_command(
     ]
     from nvr.audio import audio_encode_args
 
-    command += audio_encode_args(audio_codec)
+    command += audio_encode_args(audio_codec, 1 if separate_audio else 0)
     command += [
         "-avoid_negative_ts",
         "make_zero",
