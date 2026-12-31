@@ -684,6 +684,9 @@ class PlaybackWidget(QWidget):
         self.btn_false_alarm = QPushButton("Это ложная тревога")
         self.btn_false_alarm.clicked.connect(self._mark_false_alarm)
         event_layout.addWidget(self.btn_false_alarm)
+        self.btn_test_clip = QPushButton("Проверить клип")
+        self.btn_test_clip.clicked.connect(self._test_clip)
+        event_layout.addWidget(self.btn_test_clip)
         side_layout.addWidget(event_panel)
 
         calendar_panel = QWidget()
@@ -1075,6 +1078,27 @@ class PlaybackWidget(QWidget):
         except ValueError:
             return
         self.seek(moment)
+
+    def _test_clip(self) -> None:
+        if not self.players:
+            QMessageBox.information(self, "Проверка клипа", "Сначала откройте запись в архиве.")
+            return
+        from nvr.detect.objects import ObjectDetector
+
+        detector = ObjectDetector()
+        if not detector.available:
+            QMessageBox.warning(self, "Проверка клипа", detector.status_text())
+            return
+        player = self.players[0]
+        found = 0
+        checked = 0
+        for _ in range(12):
+            frame = player.read()
+            if frame is None:
+                break
+            checked += 1
+            found += len(detector.detect(frame, confidence=0.45, classes={"person", "vehicle"}))
+        QMessageBox.information(self, "Проверка клипа", f"Проверено кадров: {checked}. Найдено объектов: {found}.")
 
     def _mark_false_alarm(self) -> None:
         item = self.event_list.currentItem()

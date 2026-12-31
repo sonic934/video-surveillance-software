@@ -61,7 +61,7 @@ def test_detect_objects_returns_triggered_channels(tmp_path, monkeypatch):
     class FakeDetector:
         available = True
 
-        def detect(self, frame, crop, confidence, classes, zones):
+        def detect(self, frame, crop, confidence, classes, zones=None, **_kwargs):
             return [Detection("person", 0.91, 0.1, 0.1, 0.2, 0.4)]
 
     job.objects = FakeDetector()

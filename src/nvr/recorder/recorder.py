@@ -15,7 +15,7 @@ from nvr.archive.kinds import kind_for_mode, write_kind
 import cv2
 
 from nvr.detect.crossing import CrossingDetector
-from nvr.detect.confirm import AlarmConfirmer, motion_mask
+from nvr.detect.confirm import AlarmConfirmer, map_roi_detection, merge_detections, motion_mask, motion_roi, snapshot_score
 from nvr.detect.objects import ObjectDetector, draw_detections
 from nvr.detect.suppress import filter_suppressed
 from nvr.detect.tracker import IouTracker
@@ -29,6 +29,9 @@ from nvr.models import (
     VisitLine,
     channel_detect_classes,
     channel_detect_enabled,
+    channel_class_confidence,
+    channel_detect_exclude,
+    channel_detect_min_size,
     channel_detect_zones,
     channel_record_mode,
     channel_record_stream,
@@ -178,6 +181,8 @@ class RecordJob:
         self.crossings: dict[str, CrossingDetector] = {}
         self.confirmers: dict[str, AlarmConfirmer] = {}
         self._detect_prev: dict[str, object] = {}
+        self._best_snap: dict[str, tuple[float, bytes, list]] = {}
+        self.overlays: dict[str, list] = {}
         self._preroll: subprocess.Popen | None = None
         self._ensure_detectors()
 
@@ -702,13 +707,21 @@ class RecordJob:
             classes = channel_detect_classes(self.camera, channel.index, self.settings)
             if not classes:
                 continue
+            person_confidence = channel_class_confidence(self.camera, channel.index, "person", self.settings)
+            vehicle_confidence = channel_class_confidence(self.camera, channel.index, "vehicle", self.settings)
+            confidence = min(person_confidence, vehicle_confidence)
             try:
                 detections = self.objects.detect(
                     frame,
                     channel.crop,
-                    confidence=float(self.settings.detect_confidence),
+                    confidence=confidence,
                     classes=classes,
                     zones=channel_detect_zones(self.camera, channel.index),
+                    exclude=channel_detect_exclude(self.camera, channel.index),
+                    min_size=channel_detect_min_size(self.camera, channel.index, self.settings),
+                    include_low=True,
+                    person_confidence=person_confidence,
+                    vehicle_confidence=vehicle_confidence,
                 )
             except Exception:
                 log.exception("Детекция канала %s не удалась", channel.name)
@@ -718,8 +731,45 @@ class RecordJob:
             previous = self._detect_prev.get(channel.key)
             current, mask = motion_mask(previous, region)
             self._detect_prev[channel.key] = current
+            if getattr(self.settings, "detect_roi", True):
+                roi = motion_roi(mask)
+                if roi is not None:
+                    try:
+                        zoomed = self.objects.detect(
+                            region,
+                            roi,
+                            confidence=confidence,
+                            classes=classes,
+                            exclude=channel_detect_exclude(self.camera, channel.index),
+                            min_size=channel_detect_min_size(self.camera, channel.index, self.settings),
+                            include_low=True,
+                            person_confidence=person_confidence,
+                            vehicle_confidence=vehicle_confidence,
+                        )
+                        detections = merge_detections(detections, [map_roi_detection(item, roi) for item in zoomed])
+                    except Exception:
+                        log.exception("Повторная детекция области движения %s не удалась", channel.name)
+            self.overlays[channel.key] = [
+                (item.kind, item.confidence, item.x, item.y, item.w, item.h, 0) for item in detections if item.confidence >= 0.28
+            ]
             confirmer = self.confirmers.setdefault(channel.key, AlarmConfirmer())
+            tracks = confirmer.tracker.tracks
             confirmed = confirmer.update(channel.key, detections, mask, now)
+            self.overlays[channel.key] = [
+                (track.kind, track.detection.confidence, track.detection.x, track.detection.y, track.detection.w, track.detection.h, track.track_id)
+                for track in confirmer.tracker.tracks
+                if track.missed == 0
+            ]
+            del tracks
+            for track, best in confirmed:
+                score = snapshot_score(region, best)
+                key = f"{channel.key}:{track.track_id}"
+                previous_best = self._best_snap.get(key)
+                if previous_best is None or score >= previous_best[0]:
+                    drawn_now = draw_detections(region, [best])
+                    ok, encoded = cv2.imencode(".jpg", drawn_now)
+                    if ok:
+                        self._best_snap[key] = (score, encoded.tobytes(), [best])
             if not confirmed:
                 continue
             _track, best = max(confirmed, key=lambda item: item[1].confidence)
@@ -739,7 +789,7 @@ class RecordJob:
                     drawn,
                 )
             )
-            self._notify(frame, channel, best.kind, best.confidence, drawn, str(_track.track_id))
+            self._notify(frame, channel, best.kind, best.confidence, drawn, str(_track.track_id), channel.key)
             found.append(channel.key)
         return found
 
@@ -764,6 +814,8 @@ class RecordJob:
                     channel.crop,
                     confidence=float(self.settings.detect_confidence),
                     classes={"person", "vehicle"},
+                    exclude=channel_detect_exclude(self.camera, channel.index),
+                    min_size=channel_detect_min_size(self.camera, channel.index, self.settings),
                 )
             except Exception:
                 log.exception("Трекинг канала %s не удался", channel.name)
@@ -820,20 +872,24 @@ class RecordJob:
             daemon=True,
         ).start()
 
-    def _notify(self, frame, channel, kind: str, confidence: float, detections=None, track_key: str = "") -> None:
+    def _notify(self, frame, channel, kind: str, confidence: float, detections=None, track_key: str = "", channel_key: str = "") -> None:
         settings = self.notify_settings
         if not self.notifier.allows(settings, self.camera.id, kind, track_key):
             return
         jpeg = None
-        try:
-            region = crop_frame(frame, channel.crop)
-            if detections:
-                region = draw_detections(region, detections)
-            ok, encoded = cv2.imencode(".jpg", region)
-            if ok:
-                jpeg = encoded.tobytes()
-        except Exception:
-            jpeg = None
+        best = self._best_snap.get(f"{channel_key}:{track_key}") if channel_key and track_key else None
+        if best is not None:
+            jpeg = best[1]
+        else:
+            try:
+                region = crop_frame(frame, channel.crop)
+                if detections:
+                    region = draw_detections(region, detections)
+                ok, encoded = cv2.imencode(".jpg", region)
+                if ok:
+                    jpeg = encoded.tobytes()
+            except Exception:
+                jpeg = None
         label = {"person": "человек", "vehicle": "транспорт", "motion": "движение"}.get(kind, kind)
         text = f"{channel.name}: {label}, уверенность {confidence:.2f}"
         threading.Thread(
@@ -855,13 +911,23 @@ class RecorderService:
         self.force_stop = False
         self._stopping_procs: list[tuple[float, subprocess.Popen]] = []
         self._wake = threading.Event()
-        self.objects = ObjectDetector()
+        self.objects = ObjectDetector(
+            model_name=getattr(settings, "detect_model", "yolov8n"),
+            backend=getattr(settings, "detect_backend", "cpu"),
+        )
+        self.overlays: dict[str, list] = {}
         self.notify_settings = NotifySettings()
         self.notifier = AlarmNotifier()
         self._resume = ResumeDetector()
         self._alerted: dict[str, float] = {}
         self._sleep_guard = False
         self._summary_day = ""
+
+    def reload_detector(self) -> None:
+        self.objects = ObjectDetector(
+            model_name=getattr(self.settings, "detect_model", "yolov8n"),
+            backend=getattr(self.settings, "detect_backend", "cpu"),
+        )
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -977,7 +1043,11 @@ class RecorderService:
             self._stopping_procs = remain + extras
 
     def sync(self, cameras: list[Camera], settings: RecordingSettings) -> None:
+        previous = (getattr(self.settings, "detect_model", "yolov8n"), getattr(self.settings, "detect_backend", "cpu"))
         self.settings = settings
+        current = (getattr(settings, "detect_model", "yolov8n"), getattr(settings, "detect_backend", "cpu"))
+        if current != previous:
+            self.reload_detector()
         wanted: dict[str, tuple[Camera, RecordTarget]] = {}
         for camera in cameras:
             if not camera.enabled:
@@ -1011,8 +1081,10 @@ class RecorderService:
             jobs = [job for job in self.jobs.values() if job.target.camera_id == camera_id]
         for job in jobs:
             job.objects = self.objects
+            job.settings = self.settings
             job.notify_settings = self.notify_settings
             job.notifier = self.notifier
+            self.overlays.update(job.overlays)
             try:
                 keys = job.on_frame(frame)
             except Exception:

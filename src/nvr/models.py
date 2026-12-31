@@ -193,6 +193,10 @@ class Camera:
     channel_detect_person: list[bool] = field(default_factory=list)
     channel_detect_vehicle: list[bool] = field(default_factory=list)
     channel_detect_zones: list[list[CropRect]] = field(default_factory=list)
+    channel_detect_exclude: list[list[CropRect]] = field(default_factory=list)
+    channel_detect_min_size: list[float] = field(default_factory=list)
+    channel_person_confidence: list[float] = field(default_factory=list)
+    channel_vehicle_confidence: list[float] = field(default_factory=list)
     channel_visit_enabled: list[bool] = field(default_factory=list)
     channel_visit_lines: list[VisitLine] = field(default_factory=list)
     channel_visit_zones: list[CropRect] = field(default_factory=list)
@@ -207,6 +211,10 @@ class Camera:
         for group in self.channel_detect_zones:
             zones.append([z.to_dict() if isinstance(z, CropRect) else z for z in group])
         data["channel_detect_zones"] = zones
+        excluded = []
+        for group in self.channel_detect_exclude:
+            excluded.append([z.to_dict() if isinstance(z, CropRect) else z for z in group])
+        data["channel_detect_exclude"] = excluded
         data["channel_visit_lines"] = [
             line.to_dict() if isinstance(line, VisitLine) else line for line in self.channel_visit_lines
         ]
@@ -229,6 +237,10 @@ class Camera:
         detect_person = list(filtered.pop("channel_detect_person", []) or [])
         detect_vehicle = list(filtered.pop("channel_detect_vehicle", []) or [])
         detect_zones_raw = list(filtered.pop("channel_detect_zones", []) or [])
+        detect_exclude_raw = list(filtered.pop("channel_detect_exclude", []) or [])
+        detect_min_size = list(filtered.pop("channel_detect_min_size", []) or [])
+        person_confidence = list(filtered.pop("channel_person_confidence", []) or [])
+        vehicle_confidence = list(filtered.pop("channel_vehicle_confidence", []) or [])
         visit_enabled = list(filtered.pop("channel_visit_enabled", []) or [])
         visit_lines_raw = list(filtered.pop("channel_visit_lines", []) or [])
         visit_zones_raw = list(filtered.pop("channel_visit_zones", []) or [])
@@ -259,6 +271,14 @@ class Camera:
             items = group if isinstance(group, list) else []
             zones.append([CropRect.from_dict(item) if isinstance(item, dict) else item for item in items])
         camera.channel_detect_zones = zones
+        excluded: list[list[CropRect]] = []
+        for group in detect_exclude_raw:
+            items = group if isinstance(group, list) else []
+            excluded.append([CropRect.from_dict(item) if isinstance(item, dict) else item for item in items])
+        camera.channel_detect_exclude = excluded
+        camera.channel_detect_min_size = [_as_float(item, 0.0) for item in detect_min_size]
+        camera.channel_person_confidence = [_as_float(item, 0.0) for item in person_confidence]
+        camera.channel_vehicle_confidence = [_as_float(item, 0.0) for item in vehicle_confidence]
         camera.channel_visit_enabled = [bool(item) for item in visit_enabled]
         camera.channel_visit_lines = [
             VisitLine.from_dict(item) if isinstance(item, dict) else item for item in visit_lines_raw
@@ -403,6 +423,34 @@ def channel_detect_zones(camera: Camera, index: int) -> list[CropRect]:
     return []
 
 
+def channel_detect_exclude(camera: Camera, index: int) -> list[CropRect]:
+    groups = camera.channel_detect_exclude or []
+    if 0 <= index < len(groups):
+        return [item for item in groups[index] or [] if isinstance(item, CropRect) and item.w > 0.01 and item.h > 0.01]
+    return []
+
+
+def channel_detect_min_size(camera: Camera, index: int, settings: RecordingSettings) -> float:
+    values = camera.channel_detect_min_size or []
+    if 0 <= index < len(values) and float(values[index] or 0) > 0:
+        return float(values[index])
+    return float(getattr(settings, "detect_min_size", 0.0015) or 0.0015)
+
+
+def channel_class_confidence(camera: Camera, index: int, kind: str, settings: RecordingSettings) -> float:
+    values = camera.channel_person_confidence if kind == "person" else camera.channel_vehicle_confidence
+    if 0 <= index < len(values or []) and float(values[index] or 0) > 0:
+        return float(values[index])
+    return float(settings.detect_confidence)
+
+
+def _as_float(value, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def channel_record_stream(camera: Camera, index: int) -> str:
     streams = camera.channel_record_streams or []
     if 0 <= index < len(streams) and streams[index] in RECORD_STREAMS:
@@ -436,6 +484,11 @@ class RecordingSettings:
     detect_confidence: float = 0.45
     detect_person: bool = True
     detect_vehicle: bool = True
+    detect_model: str = "yolov8n"
+    detect_backend: str = "cpu"
+    detect_overlay: bool = False
+    detect_roi: bool = True
+    detect_min_size: float = 0.0015
     stall_seconds: int = 20
     stall_alert_seconds: int = 30
     prevent_sleep: bool = True
@@ -493,6 +546,16 @@ class RecordingSettings:
             settings.detect_confidence = min(0.95, max(0.1, float(settings.detect_confidence or 0.45)))
         except (TypeError, ValueError):
             settings.detect_confidence = 0.45
+        if settings.detect_model not in ("yolov8n", "yolov8s"):
+            settings.detect_model = "yolov8n"
+        if settings.detect_backend not in ("cpu", "opencl", "auto"):
+            settings.detect_backend = "cpu"
+        settings.detect_overlay = bool(settings.detect_overlay)
+        settings.detect_roi = bool(settings.detect_roi)
+        try:
+            settings.detect_min_size = min(0.2, max(0.0, float(settings.detect_min_size or 0.0015)))
+        except (TypeError, ValueError):
+            settings.detect_min_size = 0.0015
         if settings.container not in ("mkv", "mp4"):
             settings.container = "mkv"
         if settings.mode not in ("off", "continuous", "motion", "both"):

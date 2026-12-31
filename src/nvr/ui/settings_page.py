@@ -174,6 +174,27 @@ class SettingsPage(QWidget):
         smart_form.addRow(self.detect_person)
         smart_form.addRow(self.detect_vehicle)
         smart_form.addRow("Порог уверенности", self.detect_confidence)
+        self.detect_model = QComboBox()
+        self.detect_model.addItem("YOLOv8n — быстрее", "yolov8n")
+        self.detect_model.addItem("YOLOv8s — точнее", "yolov8s")
+        self.detect_backend = QComboBox()
+        self.detect_backend.addItem("Процессор", "cpu")
+        self.detect_backend.addItem("Авто", "auto")
+        self.detect_backend.addItem("OpenCL", "opencl")
+        self.detect_min_size = QDoubleSpinBox()
+        self.detect_min_size.setRange(0.0, 0.2)
+        self.detect_min_size.setSingleStep(0.001)
+        self.detect_min_size.setDecimals(3)
+        self.detect_roi = QCheckBox("Увеличивать область движения для мелких объектов")
+        self.detect_overlay = QCheckBox("Показывать рамки и номера треков")
+        self.btn_benchmark = QPushButton("Проверить скорость и выбрать модель")
+        self.btn_benchmark.clicked.connect(self._benchmark_detect)
+        smart_form.addRow("Модель", self.detect_model)
+        smart_form.addRow("Ускорение", self.detect_backend)
+        smart_form.addRow("Минимальный размер", self.detect_min_size)
+        smart_form.addRow(self.detect_roi)
+        smart_form.addRow(self.detect_overlay)
+        smart_form.addRow(self.btn_benchmark)
         self.detect_status = QLabel("Модель: ещё не проверялась")
         self.detect_status.setWordWrap(True)
         self.btn_test_detect = QPushButton("Проверить детекцию на текущем кадре")
@@ -392,6 +413,11 @@ class SettingsPage(QWidget):
         self.detect_person.setChecked(rec.detect_person)
         self.detect_vehicle.setChecked(rec.detect_vehicle)
         self.detect_confidence.setValue(float(rec.detect_confidence))
+        self.detect_model.setCurrentIndex(max(0, self.detect_model.findData(getattr(rec, "detect_model", "yolov8n"))))
+        self.detect_backend.setCurrentIndex(max(0, self.detect_backend.findData(getattr(rec, "detect_backend", "cpu"))))
+        self.detect_min_size.setValue(float(getattr(rec, "detect_min_size", 0.0015) or 0.0015))
+        self.detect_roi.setChecked(bool(getattr(rec, "detect_roi", True)))
+        self.detect_overlay.setChecked(bool(getattr(rec, "detect_overlay", False)))
         notify = settings.notify or {}
         self.tg_enabled.setChecked(bool(notify.get("telegram_enabled")))
         self.tg_token.setText(str(notify.get("telegram_token") or ""))
@@ -423,6 +449,19 @@ class SettingsPage(QWidget):
     def set_detect_status(self, text: str) -> None:
         self.detect_status.setText(text)
 
+    def _benchmark_detect(self) -> None:
+        from nvr.detect.objects import benchmark_detector, recommend_model
+
+        chosen = recommend_model()
+        fast = benchmark_detector("yolov8n", str(self.detect_backend.currentData() or "cpu"), repeats=2)
+        accurate = benchmark_detector("yolov8s", str(self.detect_backend.currentData() or "cpu"), repeats=2)
+        self.detect_model.setCurrentIndex(max(0, self.detect_model.findData(chosen)))
+        self.detect_status.setText(
+            f"YOLOv8n: {fast.get('ms', 0):.0f} мс, {fast.get('backend')}. "
+            f"YOLOv8s: {accurate.get('ms', 0):.0f} мс, {accurate.get('backend')}. "
+            f"Рекомендуется {chosen}."
+        )
+
     def apply_to(self, settings: AppSettings) -> AppSettings:
         settings.recording.mode = str(self.mode.currentData())
         settings.recording.segment_minutes = int(self.segment.value())
@@ -441,6 +480,11 @@ class SettingsPage(QWidget):
         settings.recording.detect_person = self.detect_person.isChecked()
         settings.recording.detect_vehicle = self.detect_vehicle.isChecked()
         settings.recording.detect_confidence = float(self.detect_confidence.value())
+        settings.recording.detect_model = str(self.detect_model.currentData() or "yolov8n")
+        settings.recording.detect_backend = str(self.detect_backend.currentData() or "cpu")
+        settings.recording.detect_min_size = float(self.detect_min_size.value())
+        settings.recording.detect_roi = self.detect_roi.isChecked()
+        settings.recording.detect_overlay = self.detect_overlay.isChecked()
         settings.notify = {
             "telegram_enabled": self.tg_enabled.isChecked(),
             "telegram_token": self.tg_token.text().strip(),

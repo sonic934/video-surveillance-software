@@ -15,9 +15,10 @@ datas = [
     (str(root / "src" / "nvr" / "ui" / "icons"), "nvr/ui/icons"),
     (str(root / "resources" / "onvifnvr.ico"), "."),
 ]
-_model = root / "resources" / "models" / "yolov8n.onnx"
-if _model.is_file():
-    datas.append((str(_model), "models"))
+for _name in ("yolov8n.onnx", "yolov8s.onnx"):
+    _model = root / "resources" / "models" / _name
+    if _model.is_file():
+        datas.append((str(_model), "models"))
 binaries = []
 hiddenimports = [
     "nvr",

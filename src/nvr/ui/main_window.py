@@ -665,8 +665,11 @@ class MainWindow(QMainWindow):
             tile.motion = motion
             tile.status = ""
             tile.show_timestamp = self.settings.show_tile_timestamp
+            tile.overlays = list(self.recorder.overlays.get(channel.key, [])) if self.settings.recording.detect_overlay else []
             if image is not None:
                 tile.set_ready_image(image)
+            elif tile.overlays:
+                tile.update()
             elif flags_changed:
                 tile.update()
 
