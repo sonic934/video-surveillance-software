@@ -29,6 +29,7 @@ class VideoWidget(QWidget):
     clicked = Signal(str)
     doubleClicked = Signal(str)
     contextMenuRequested = Signal(str, object)
+    speakerClicked = Signal(str)
 
     def __init__(self, channel_key: str = "", parent=None) -> None:
         super().__init__(parent)
@@ -44,9 +45,30 @@ class VideoWidget(QWidget):
         self.host = ""
         self._pixmap: QPixmap | None = None
         self.overlays: list[tuple] = []
+        self.audible = False
+        self.audio_level = -120.0
+        from PySide6.QtWidgets import QPushButton
+
+        self.btn_speaker = QPushButton("Звук", self)
+        self.btn_speaker.setFixedSize(52, 22)
+        self.btn_speaker.clicked.connect(self._speaker)
         self.setMinimumSize(80, 45)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
+
+    def _speaker(self) -> None:
+        if self.channel_key:
+            self.speakerClicked.emit(self.channel_key)
+
+    def set_audible(self, audible: bool, level_db: float = -120.0) -> None:
+        self.audible = audible
+        self.audio_level = level_db
+        self.btn_speaker.setText("Звук вкл" if audible else "Звук")
+        self.update()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.btn_speaker.move(max(4, self.width() - 60), max(4, self.height() - 28))
 
     def set_frame(self, frame: np.ndarray | None) -> None:
         self._show_image(ndarray_to_qimage(frame) if frame is not None else QImage())

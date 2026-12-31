@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -38,10 +39,13 @@ from nvr.ui import strings as S
 
 
 class CameraDialog(QDialog):
+    audioReady = Signal(str)
+
     def __init__(self, camera: Camera | None = None, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Камера")
         self.camera = camera or Camera()
+        self.audioReady.connect(self._set_audio_status)
         outer = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -77,6 +81,12 @@ class CameraDialog(QDialog):
         form.addRow("RTSP основной (необяз.)", self.main_rtsp)
         form.addRow("RTSP доп. (необяз.)", self.sub_rtsp)
         form.addRow("Запись", self.recording)
+        self.record_audio = QCheckBox("Записывать звук камеры")
+        self.record_audio.setChecked(bool(getattr(self.camera, "record_audio", True)))
+        form.addRow(self.record_audio)
+        self.audio_status = QLabel(getattr(self.camera, "audio_status", "") or "Звук ещё не проверялся")
+        self.audio_status.setWordWrap(True)
+        form.addRow("Звук", self.audio_status)
         self.record_layout = QComboBox()
         self.record_layout.addItem("Весь кадр без перекодирования", RECORD_WHOLE)
         self.record_layout.addItem("Отдельные каналы", RECORD_CHANNELS)
@@ -171,6 +181,28 @@ class CameraDialog(QDialog):
         screen = self.screen()
         available = screen.availableGeometry().height() if screen is not None else 720
         self.resize(640, max(420, min(720, available - 48)))
+        self._start_audio_probe()
+
+    def _set_audio_status(self, text: str) -> None:
+        self.audio_status.setText(text)
+        self.camera.audio_status = text
+
+    def _start_audio_probe(self) -> None:
+        import threading
+
+        url = self.main_rtsp.text().strip() or self.sub_rtsp.text().strip() or self.camera.main_rtsp or self.camera.sub_rtsp
+        if not url:
+            self.audio_status.setText("В потоке нет звука: нет адреса RTSP")
+            return
+        self.audio_status.setText("Проверяю звук потока…")
+
+        def _work() -> None:
+            from nvr.audio import probe_audio
+
+            info = probe_audio(url)
+            self.audioReady.emit(info.label())
+
+        threading.Thread(target=_work, name="audio-probe", daemon=True).start()
 
     def _toggle_crops(self) -> None:
         custom = self.split.currentData() == SPLIT_CUSTOM
@@ -257,6 +289,8 @@ class CameraDialog(QDialog):
         camera.main_rtsp = self.main_rtsp.text().strip()
         camera.sub_rtsp = self.sub_rtsp.text().strip()
         camera.recording_mode = str(self.recording.currentData())
+        camera.record_audio = self.record_audio.isChecked()
+        camera.audio_status = self.audio_status.text()
         camera.split_mode = str(self.split.currentData())
         crops = self._read_crops()
         camera.custom_crops = crops

@@ -314,6 +314,7 @@ def build_record_command(
     output_pattern: str,
     segment_seconds: int,
     container: str = "mkv",
+    audio_codec: str | None = None,
 ) -> list[str]:
     container = "mp4" if container == "mp4" else "mkv"
     command = [
@@ -327,13 +328,18 @@ def build_record_command(
         command += _resilient_input_args()
     elif not str(rtsp_url).lower().startswith(("http://", "https://")):
         command += ["-re", "-stream_loop", "-1"]
+    from nvr.audio import audio_encode_args
+
     command += [
         "-i",
         rtsp_url,
         "-map",
-        "0",
-        "-c",
+        "0:v:0",
+        "-c:v",
         "copy",
+    ]
+    command += audio_encode_args(audio_codec)
+    command += [
         "-avoid_negative_ts",
         "make_zero",
         "-f",
@@ -360,6 +366,7 @@ def build_channel_record_command(
     crop: CropRect,
     encoder: str,
     container: str = "mkv",
+    audio_codec: str | None = None,
 ) -> list[str]:
     """Пишет один виртуальный канал: обрезка кадра и перекодирование."""
     container = "mp4" if container == "mp4" else "mkv"
@@ -379,10 +386,14 @@ def build_channel_record_command(
         source_url,
         "-map",
         "0:v:0",
-        "-an",
         "-vf",
         crop_filter(crop),
         *encoder_args(encoder),
+    ]
+    from nvr.audio import audio_encode_args
+
+    command += audio_encode_args(audio_codec)
+    command += [
         "-avoid_negative_ts",
         "make_zero",
         "-f",

@@ -145,7 +145,7 @@ def test_archive_catalog(tmp_path):
 
 def test_record_command_copy():
     cmd = build_record_command("ffmpeg", "rtsp://cam/stream", "out_%Y%m%d_%H%M%S.mkv", 600, "mkv")
-    assert "-c" in cmd and "copy" in cmd
+    assert "-c:v" in cmd and "copy" in cmd
     assert "segment" in cmd
     assert "-rtsp_transport" in cmd
     assert cmd[-1].endswith(".mkv")

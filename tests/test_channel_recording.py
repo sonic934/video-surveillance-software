@@ -67,7 +67,7 @@ def test_whole_frame_plan_copies_without_channel_jobs():
     assert targets[0].encode is False
     assert targets[0].channel_index is None
     command = build_record_command("ffmpeg", targets[0].url, "out.mkv", 600, "mkv")
-    assert "-c" in command and "copy" in command
+    assert "-c:v" in command and "copy" in command
 
 
 def test_channel_command_crops_and_encodes():
