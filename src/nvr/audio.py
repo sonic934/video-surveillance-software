@@ -26,9 +26,27 @@ class AudioInfo:
     present: bool
     codec: str = ""
     detail: str = ""
+    url: str = ""
+    timed_out: bool = False
+    can_add_onvif: bool = False
+    native_audio_port: bool = False
+    profile_token: str = ""
+    encoder_token: str = ""
+    source_token: str = ""
 
     def label(self) -> str:
+        if self.timed_out:
+            return "Проверка звука не успела, повтор будет позже"
         if not self.present:
+            if self.can_add_onvif:
+                return "В профиле нет звука, его можно добавить через ONVIF"
+            if self.native_audio_port:
+                return (
+                    "В RTSP и ONVIF этой камеры звука нет. "
+                    "Приложение V380 слышит микрофон по своему протоколу на порту 8800, "
+                    "а поток /live/ch00_0 и /live/ch00_1 звук не отдаёт. "
+                    "Пункт «Record audio» в клиенте V380 относится к записи на карту памяти и RTSP не включает."
+                )
             return "В потоке нет звука"
         if self.codec in COPY_CODECS:
             return f"Звук есть: {self.codec.upper()}, пишется без перекодирования"
@@ -37,30 +55,40 @@ class AudioInfo:
         return "Звук есть"
 
 
-def probe_audio(url: str, timeout: float = 6.0) -> AudioInfo:
-    """Смотрит RTSP или файл через ffmpeg. ffprobe в установщик не входит."""
+def probe_audio(url: str, timeout: float = 12.0, cache_seconds: float = 60.0) -> AudioInfo:
+    """Смотрит RTSP или файл через ffmpeg. Таймаут не считается отсутствием звука."""
     if not url:
         return AudioInfo(False, detail="нет адреса потока")
     now = time.time()
     with _PROBE_LOCK:
         cached = _PROBE_CACHE.get(url)
-        if cached and now - cached[0] < 60:
+        ttl = 15.0 if cached and cached[1].timed_out else cache_seconds
+        if cached and now - cached[0] < ttl:
             return cached[1]
     info = _probe_now(url, timeout)
+    log.info("Проверка звука %s: %s", _safe_url(url), info.label() if info.present or info.timed_out else (info.detail or info.label()))
     with _PROBE_LOCK:
         _PROBE_CACHE[url] = (now, info)
     return info
+
+
+def clear_audio_cache(url: str = "") -> None:
+    with _PROBE_LOCK:
+        if url:
+            _PROBE_CACHE.pop(url, None)
+        else:
+            _PROBE_CACHE.clear()
 
 
 def _probe_now(url: str, timeout: float) -> AudioInfo:
     try:
         ffmpeg = find_ffmpeg()
     except FileNotFoundError:
-        return AudioInfo(False, detail="FFmpeg не найден")
-    command = [ffmpeg, "-hide_banner"]
+        return AudioInfo(False, detail="FFmpeg не найден", url=url)
+    command = [ffmpeg, "-hide_banner", "-analyzeduration", "5000000", "-probesize", "5000000"]
     if str(url).lower().startswith("rtsp://"):
         command += rtsp_input_args(ffmpeg)
-    command += ["-i", url, "-t", "0.4", "-vn", "-f", "null", "-"]
+    command += ["-i", url, "-t", "2.5", "-vn", "-f", "null", "-"]
     try:
         result = subprocess.run(
             command,
@@ -69,21 +97,196 @@ def _probe_now(url: str, timeout: float) -> AudioInfo:
             timeout=timeout,
             **hidden_kwargs(),
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return AudioInfo(False, detail=str(exc))
+    except subprocess.TimeoutExpired:
+        return AudioInfo(False, detail="таймаут проверки", url=url, timed_out=True)
+    except OSError as exc:
+        return AudioInfo(False, detail=str(exc), url=url, timed_out=True)
     text = (result.stderr or b"").decode("utf-8", errors="replace")
     match = _AUDIO_LINE.search(text)
     if not match:
-        return AudioInfo(False, detail="в потоке нет звуковой дорожки")
+        snippet = " ".join(line.strip() for line in text.splitlines() if "Audio" in line or "Stream #" in line)[:240]
+        return AudioInfo(False, detail=snippet or "в потоке нет звуковой дорожки", url=url)
     codec = match.group(1).lower()
-    return AudioInfo(True, codec=codec, detail=codec)
+    return AudioInfo(True, codec=codec, detail=codec, url=url)
 
 
-def audio_encode_args(codec: str | None) -> list[str]:
+def audio_url_variants(camera) -> list[str]:
+    """Адреса, на которых V380 и похожие камеры иногда отдают звук."""
+    urls: list[str] = []
+    for item in (
+        getattr(camera, "audio_rtsp", ""),
+        getattr(camera, "sub_rtsp", "") if getattr(camera, "audio_from_sub", False) else "",
+        getattr(camera, "main_rtsp", ""),
+        getattr(camera, "sub_rtsp", ""),
+    ):
+        if item:
+            urls.append(item)
+    host = getattr(camera, "host", "") or ""
+    user = getattr(camera, "username", "") or ""
+    password = getattr(camera, "password", "") or ""
+    auth = ""
+    if user:
+        from urllib.parse import quote
+
+        auth = f"{quote(user, safe='')}:{quote(password, safe='')}@"
+    if host:
+        paths = (
+            "/live/ch00_0",
+            "/live/ch00_1",
+            "/live/ch01_0",
+            "/live/ch01_1",
+            "/live/av0_0",
+            "/live/av0_1",
+            "/live/av0",
+            "/tcp/av0_0",
+            "/tcp/av0_1",
+            "/ch0_0.264",
+            "/ch0_1.264",
+            "/ch1/main/av_stream",
+            "/ch1/sub/av_stream",
+            "/onvif1",
+            "/onvif2",
+            "/11",
+            "/12",
+            "/stream1",
+            "/stream2",
+            f"/user={user}&password={password}&channel=1&stream=0.sdp",
+            f"/user={user}&password={password}&channel=1&stream=1.sdp",
+        )
+        for path in paths:
+            urls.append(f"rtsp://{auth}{host}:554{path}")
+            urls.append(f"rtsp://{auth}{host}{path}")
+    expanded: list[str] = []
+    for url in urls:
+        expanded.append(url)
+        if "?" not in url:
+            expanded.append(url + "?audio=1")
+    seen: set[str] = set()
+    unique: list[str] = []
+    for url in expanded:
+        if url and url not in seen:
+            seen.add(url)
+            unique.append(url)
+    return unique
+
+
+def find_camera_audio(camera, video_url: str = "") -> AudioInfo:
+    """Ищет звук в профилях ONVIF и в типичных RTSP-адресах. Пишет результат каждой проверки."""
+    urls = audio_url_variants(camera)
+    onvif_note = ""
+    can_add = False
+    profile_token = ""
+    encoder_token = ""
+    source_token = ""
+    if getattr(camera, "host", "") and camera.host != "demo":
+        try:
+            from nvr.onvif.client import OnvifClient
+
+            client = OnvifClient(
+                camera.host,
+                camera.port,
+                camera.username,
+                camera.password,
+                camera.onvif_path,
+                timeout=(2.0, 4.0),
+            )
+            client.connect()
+            client.get_audio_sources()
+            encoders = client.get_audio_encoder_configurations()
+            profiles = client.get_profiles()
+            for profile in profiles:
+                try:
+                    profile.stream_uri = client.get_stream_uri(profile.token)
+                except Exception as exc:
+                    log.info("Поиск звука: профиль %s без URI: %s", profile.token, exc)
+                    continue
+                log.info(
+                    "Поиск звука: профиль %s audio=%s source=%s uri=%s",
+                    profile.token,
+                    profile.audio_encoding or "нет",
+                    profile.audio_source or "нет",
+                    _safe_url(profile.stream_uri),
+                )
+                if profile.stream_uri:
+                    urls.insert(0, profile.stream_uri)
+                if not profile.audio_encoder_token:
+                    compatible_enc, compatible_src = client.compatible_audio_tokens(profile.token)
+                    if compatible_enc or compatible_src or encoders:
+                        can_add = True
+                        profile_token = profile.token
+                        encoder_token = (compatible_enc or [item[0] for item in encoders] or [""])[0]
+                        source_token = (compatible_src or [""])[0]
+                        onvif_note = f"профиль {profile.token} без звука, можно добавить"
+        except Exception as exc:
+            log.info("Поиск звука: ONVIF недоступен: %s", exc)
+    seen: set[str] = set()
+    timed_out = False
+    for url in urls:
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        info = probe_audio(url, timeout=12.0, cache_seconds=300.0)
+        log.info(
+            "Поиск звука %s: %s -> %s",
+            getattr(camera, "name", "") or getattr(camera, "host", ""),
+            _safe_url(url),
+            info.codec or info.detail or info.label(),
+        )
+        if info.present:
+            info.url = url
+            return info
+        timed_out = timed_out or info.timed_out
+    if timed_out:
+        return AudioInfo(False, detail="таймаут проверки", timed_out=True)
+    native_port = _tcp_open(getattr(camera, "host", ""), 8800)
+    if native_port:
+        log.info(
+            "Поиск звука: порт 8800 открыт. У прошивок V380/Anyka EV3L звук приложения идёт туда, а RTSP часто остаётся без дорожки."
+        )
+    result = AudioInfo(
+        False,
+        detail=onvif_note or "в потоке нет звуковой дорожки",
+        can_add_onvif=can_add,
+        native_audio_port=native_port,
+    )
+    result.profile_token = profile_token
+    result.encoder_token = encoder_token
+    result.source_token = source_token
+    if video_url:
+        log.info("Поиск звука: у видео %s отдельный звук не найден", _safe_url(video_url))
+    return result
+
+
+def add_onvif_audio(camera, profile_token: str, encoder_token: str, source_token: str) -> None:
+    from nvr.onvif.client import OnvifClient
+
+    client = OnvifClient(camera.host, camera.port, camera.username, camera.password, camera.onvif_path, timeout=(2.0, 4.0))
+    client.connect()
+    client.add_audio_to_profile(profile_token, encoder_token, source_token)
+    clear_audio_cache()
+
+
+def _tcp_open(host: str, port: int, timeout: float = 1.5) -> bool:
+    if not host or host == "demo":
+        return False
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _safe_url(url: str) -> str:
+    return re.sub(r"://([^:/@]+):([^@]+)@", r"://\1:<redacted>@", url or "")
+
+
+def audio_encode_args(codec: str | None, input_index: int = 0) -> list[str]:
     """AAC копируется, G.711 и прочие дорожки перекодируются в AAC."""
     if not codec:
         return ["-an"]
-    args = ["-map", "0:a:0"]
+    args = ["-map", f"{int(input_index)}:a:0"]
     if codec in COPY_CODECS:
         args += ["-c:a", "copy"]
     else:

@@ -62,16 +62,20 @@ def test_installer_waits_for_running_app_mutex():
     assert "function InitializeSetup()" in script
     run_line = next(line for line in script.splitlines() if line.startswith("Filename:") and "MyAppExeName" in line)
     assert "postinstall" in run_line
-    assert "skipifsilent" not in run_line.lower()
+    assert "skipifsilent" in run_line.lower()
+    assert "WAITPID" in script
+    assert "NORELAUNCH" in script
 
 
 def test_installer_command_is_silent_and_closes_app(tmp_path):
     setup = tmp_path / "Даниил" / "OnvifNvr-Setup-1.0.4.exe"
     log_path = tmp_path / "Даниил" / "setup-update.log"
-    command = installer_command(setup, log_path)
+    command = installer_command(setup, log_path, wait_pid=4242)
     assert command[0] == str(setup)
     assert "/VERYSILENT" in command
     assert "/SUPPRESSMSGBOXES" in command
     assert "/NORESTART" in command
     assert "/CLOSEAPPLICATIONS" in command
+    assert "/NORELAUNCH=1" in command
+    assert "/WAITPID=4242" in command
     assert f"/LOG={log_path}" in command

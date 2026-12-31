@@ -58,6 +58,9 @@ class MediaProfile:
     encoding: str = ""
     stream_uri: str = ""
     snapshot_uri: str = ""
+    audio_encoding: str = ""
+    audio_source: str = ""
+    audio_encoder_token: str = ""
 
     @property
     def pixels(self) -> int:
@@ -201,6 +204,8 @@ class Camera:
     channel_visit_lines: list[VisitLine] = field(default_factory=list)
     channel_visit_zones: list[CropRect] = field(default_factory=list)
     record_audio: bool = True
+    audio_from_sub: bool = False
+    audio_rtsp: str = ""
     audio_status: str = ""
 
     def records_per_channel(self) -> bool:

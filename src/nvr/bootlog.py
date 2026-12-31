@@ -16,6 +16,8 @@ log = logging.getLogger("nvr.boot")
 
 _FAULT_HANDLE = None
 _HOOKS_INSTALLED = False
+_DIALOG_SHOWN = False
+_DIALOG_LOCK = threading.Lock()
 _BOT_URL = re.compile(r"/bot[^/\s\"']+/", re.IGNORECASE)
 
 
@@ -91,7 +93,33 @@ def fault_handle():
 
 
 def _format_exception(exc_type, exc, tb) -> str:
-    return redact_secrets("".join(traceback.format_exception(exc_type, exc, tb)))
+    """Полный стек. Если Qt передал ошибку без traceback, пишем текущий стек потока."""
+    parts = traceback.format_exception(exc_type, exc, tb)
+    text = "".join(parts).strip()
+    if tb is None or "Traceback" not in text:
+        stack = "".join(traceback.format_stack())
+        thread = threading.current_thread()
+        text = (
+            f"{text or getattr(exc_type, '__name__', 'Error')}\n"
+            f"Поток: {thread.name}\n"
+            f"{stack}"
+        )
+    return redact_secrets(text)
+
+
+def _on_gui_thread() -> bool:
+    if threading.current_thread() is not threading.main_thread():
+        return False
+    try:
+        from PySide6.QtCore import QThread
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is None:
+            return True
+        return QThread.currentThread() is app.thread()
+    except Exception:
+        return True
 
 
 def _excepthook(exc_type, exc, tb) -> None:
@@ -100,6 +128,10 @@ def _excepthook(exc_type, exc, tb) -> None:
         log.critical("Необработанная ошибка:\n%s", text)
     except Exception:
         boot_log(text)
+    # PySide вызывает sys.excepthook и для ошибок фоновых потоков.
+    # Модальное окно оттуда рисуется пустым и держит интерфейс.
+    if not _on_gui_thread():
+        return
     show_crash_dialog(text)
 
 
@@ -112,6 +144,15 @@ def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
 
 
 def show_crash_dialog(details: str) -> None:
+    """Показывает одно окно фатальной ошибки и только из GUI-потока."""
+    global _DIALOG_SHOWN
+    if not _on_gui_thread():
+        log.error("Диалог ошибки не показан: вызов не из GUI-потока")
+        return
+    with _DIALOG_LOCK:
+        if _DIALOG_SHOWN:
+            return
+        _DIALOG_SHOWN = True
     path = log_file()
     message = (
         "Программа остановилась из-за ошибки.\n\n"
@@ -119,16 +160,23 @@ def show_crash_dialog(details: str) -> None:
         "Передайте этот файл, если нужна помощь."
     )
     try:
+        from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication, QMessageBox
 
         app = QApplication.instance()
         if app is not None:
-            box = QMessageBox()
-            box.setIcon(QMessageBox.Icon.Critical)
-            box.setWindowTitle("Ошибка")
-            box.setText(message)
-            box.setDetailedText(details[-4000:])
-            box.exec()
+            def _show() -> None:
+                box = QMessageBox()
+                box.setIcon(QMessageBox.Icon.Critical)
+                box.setWindowTitle("Ошибка")
+                box.setText(message)
+                box.setDetailedText((details or "")[-4000:])
+                box.exec()
+
+            if QThread_is_gui(app):
+                _show()
+            else:
+                QTimer.singleShot(0, _show)
             return
     except Exception:
         pass
@@ -144,3 +192,9 @@ def show_crash_dialog(details: str) -> None:
         sys.stderr.write(message + "\n")
     except Exception:
         pass
+
+
+def QThread_is_gui(app) -> bool:
+    from PySide6.QtCore import QThread
+
+    return QThread.currentThread() is app.thread()

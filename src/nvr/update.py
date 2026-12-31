@@ -226,22 +226,35 @@ def current_executable() -> Path:
     return exe
 
 
-def installer_command(setup_path: Path, log_path: Path | None = None) -> list[str]:
-    command = [str(setup_path), *INSTALL_ARGS]
+def installer_command(setup_path: Path, log_path: Path | None = None, wait_pid: int | None = None) -> list[str]:
+    command = [str(setup_path), *INSTALL_ARGS, "/NORELAUNCH=1"]
+    if wait_pid:
+        command.append(f"/WAITPID={int(wait_pid)}")
     if log_path is not None:
         command.append(f"/LOG={log_path}")
     return command
 
 
+def relaunch_command(executable: Path, wait_pid: int, installer_pid: int) -> list[str]:
+    """Один перезапуск после выхода старого процесса и установщика."""
+    return [
+        str(executable),
+        "--relaunch-after",
+        str(int(wait_pid)),
+        str(int(installer_pid)),
+    ]
+
+
 def launch_installer(setup_path: Path) -> list[str]:
-    """Запускает скачанный установщик тихо. Он ждёт выхода программы и открывает новую версию."""
+    """Запускает установщик и один отложенный перезапуск. Сам установщик программу не открывает."""
     setup_path = Path(setup_path)
     log.info("Обновление: установщик %s", setup_path)
     if not setup_path.is_file() or setup_path.stat().st_size <= 0:
         raise FileNotFoundError(f"Нет скачанного установщика: {setup_path}")
     clear_mark_of_the_web(setup_path)
     log_path = app_data_dir() / "logs" / "setup-update.log"
-    command = installer_command(setup_path, log_path)
+    wait_pid = os.getpid()
+    command = installer_command(setup_path, log_path, wait_pid=wait_pid)
     log.info("Обновление: запуск %s", " ".join(command))
     kwargs: dict = {
         "cwd": str(setup_path.parent),
@@ -254,9 +267,92 @@ def launch_installer(setup_path: Path) -> list[str]:
         from nvr.winproc import hidden_kwargs
 
         kwargs.update(hidden_kwargs())
-    subprocess.Popen(command, **kwargs)
+    installer = subprocess.Popen(command, **kwargs)
+    _start_relaunch_waiter(wait_pid, installer.pid, current_executable(), kwargs)
     log.info("Обновление: установщик запущен, журнал установки %s", log_path)
     return command
+
+
+def _start_relaunch_waiter(wait_pid: int, installer_pid: int, executable: Path, kwargs: dict) -> None:
+    """Ждёт в отдельном процессе, который не держит OnvifNvr.exe, и запускает программу один раз."""
+    script = app_data_dir() / "updates" / "relaunch-after-update.ps1"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    exe = str(executable).replace("'", "''")
+    script.write_text(
+        "\n".join(
+            [
+                f"$deadline = (Get-Date).AddSeconds(180)",
+                f"while ((Get-Date) -lt $deadline -and (Get-Process -Id {int(wait_pid)} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 200 }}",
+                f"while ((Get-Date) -lt $deadline -and (Get-Process -Id {int(installer_pid)} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 200 }}",
+                f"if (-not (Get-Process -Id {int(wait_pid)} -ErrorAction SilentlyContinue) -and -not (Get-Process -Id {int(installer_pid)} -ErrorAction SilentlyContinue)) {{",
+                f"  Start-Process -FilePath '{exe}'",
+                "}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    log.info("Обновление: один перезапуск после выхода pid=%s и установщика pid=%s", wait_pid, installer_pid)
+    subprocess.Popen(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(script),
+        ],
+        **kwargs,
+    )
+
+
+def wait_and_relaunch(wait_pid: int, installer_pid: int, timeout: float = 180.0) -> int:
+    """Ждёт выход старой программы и установщика, затем запускает новую версию один раз."""
+    deadline = time.time() + timeout
+    for pid in (int(wait_pid), int(installer_pid)):
+        while time.time() < deadline and _pid_running(pid):
+            time.sleep(0.2)
+    if _pid_running(wait_pid) or _pid_running(installer_pid):
+        log.error("Обновление: старый процесс или установщик не завершились, перезапуск отменён")
+        return 1
+    exe = current_executable()
+    log.info("Обновление: запуск %s", exe)
+    kwargs: dict = {
+        "cwd": str(exe.parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if sys.platform == "win32":
+        from nvr.winproc import hidden_kwargs
+
+        kwargs.update(hidden_kwargs())
+    subprocess.Popen([str(exe)], **kwargs)
+    return 0
+
+
+def _pid_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def cleanup_replaced_executable() -> None:
