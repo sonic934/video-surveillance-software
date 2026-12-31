@@ -95,7 +95,8 @@ RECORD_CPU_HINT = (
 class FrameBridge(QObject):
     frameReady = Signal(str, object)
     statusReady = Signal(str, str)
-    usageReady = Signal(int, float)
+    usageReady = Signal(object, float)
+    usageFailed = Signal()
 
 
 class PtzLoadWorker(QThread):
@@ -114,7 +115,7 @@ class PtzLoadWorker(QThread):
                 self.camera.username,
                 self.camera.password,
                 self.camera.onvif_path,
-                timeout=4.0,
+                timeout=(2.0, 3.0),
             )
             client.connect()
             presets = client.get_presets()
@@ -140,7 +141,7 @@ class ProbeWorker(QThread):
                 self.camera.username,
                 self.camera.password,
                 self.camera.onvif_path,
-                timeout=8.0,
+                timeout=(2.0, 4.0),
             )
             client.connect()
             client.apply_to_camera(self.camera)
@@ -199,6 +200,7 @@ class MainWindow(QMainWindow):
         self.bridge = FrameBridge()
         self.bridge.statusReady.connect(self._on_status_ui)
         self.bridge.usageReady.connect(self._apply_archive_usage)
+        self.bridge.usageFailed.connect(self._archive_usage_failed)
         self.selected_channel_key = settings.selected_channel_key
         self.selected_camera_id = settings.selected_camera_id
         self.motion_flags: dict[str, float] = {}
@@ -278,6 +280,7 @@ class MainWindow(QMainWindow):
         apply_process_priority(self.settings.raise_process_priority)
         if self.settings.auto_connect or self.demo:
             self._start_streams()
+        self._update_ptz_panel()
         self._update_stats()
         if self.start_in_tray and self._tray_ready():
             self.hide_to_tray()
@@ -610,7 +613,8 @@ class MainWindow(QMainWindow):
         self.devices.set_cameras(self.settings.cameras)
         self.settings_page.set_cameras(self.settings.cameras)
         self.grid.selected_key = self.selected_channel_key
-        self._update_ptz_panel()
+        if self._runtime_started:
+            self._update_ptz_panel()
         self._sync_record_button()
 
     def _visible_channel_keys(self) -> set[str]:
@@ -1213,15 +1217,23 @@ class MainWindow(QMainWindow):
         quota = float(self.settings.recording.max_archive_gb or 50)
 
         def _work() -> None:
-            used_bytes = archive_usage_bytes(Path(path)) if path else 0
-            self.bridge.usageReady.emit(used_bytes, quota)
+            try:
+                used_bytes = archive_usage_bytes(Path(path)) if path else 0
+                self.bridge.usageReady.emit(int(used_bytes), quota)
+            except Exception:
+                log.exception("Не удалось посчитать объём архива")
+                self.bridge.usageFailed.emit()
 
         import threading
 
         threading.Thread(target=_work, name="archive-usage", daemon=True).start()
 
+    def _archive_usage_failed(self) -> None:
+        self._usage_busy = False
+
     def _apply_archive_usage(self, used_bytes: int, quota: float) -> None:
         self._usage_busy = False
+        used_bytes = max(0, int(used_bytes or 0))
         used = used_bytes / (1024 ** 3)
         text = format_archive_usage(used_bytes, quota)
         self.lbl_disk.setText(text)

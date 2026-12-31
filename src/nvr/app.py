@@ -28,6 +28,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) >= 3 and args[0] == "--relaunch-after":
+        boot_log("main: перезапуск после обновления")
+        setup_logging()
+        from nvr.update import wait_and_relaunch
+
+        return wait_and_relaunch(int(args[1]), int(args[2]))
     boot_log("main: вход")
     setup_logging()
     log.info("Старт pid=%s frozen=%s exe=%s", os.getpid(), getattr(sys, "frozen", False), sys.executable)
