@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "onvif-nvr"
-version = "2.2.0"
+version = "2.2.1"
 description = "Настольное видеонаблюдение с поддержкой ONVIF"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,7 @@ dependencies = [
   "opencv-python-headless>=4.8",
   "numpy>=1.26",
   "requests>=2.31",
+  "PySocks>=1.7",
   "cryptography>=42",
   "imageio-ffmpeg>=0.5",
   "av>=12",

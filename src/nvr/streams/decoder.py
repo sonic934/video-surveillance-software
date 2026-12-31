@@ -47,6 +47,7 @@ class StreamDecoder:
         self.last_frame_ts = 0.0
         self._prefer_software = False
         self._hw_failures = 0
+        self._restart_delay = reconnect_delay
 
     @property
     def status(self) -> str:
@@ -57,8 +58,11 @@ class StreamDecoder:
         with self._lock:
             return self._latest
 
+    def is_alive(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+        if self.is_alive():
             return
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name=f"decode-{self.name}", daemon=True)
@@ -104,36 +108,41 @@ class StreamDecoder:
         _set_thread_normal_priority()
         delay = self.reconnect_delay
         while not self._stop.is_set():
-            self._set_status("connecting")
-            capture = self._open()
-            if capture is None:
-                self._set_status("offline")
+            try:
+                delay = self._run_session(delay)
+            except Exception:
+                log.exception("Поток %s: декодер упал, перезапуск через %.1f с", self.name, delay)
+                self._set_status("reconnecting")
                 self._stop.wait(delay)
                 delay = min(delay * 1.5, 15.0)
-                continue
-            delay = self.reconnect_delay
-            self._set_status("live")
-            last_ok = time.time()
-            is_file = not str(self.url).lower().startswith(("rtsp://", "http://", "https://"))
+        self._set_status("stopped")
+
+    def _run_session(self, delay: float) -> float:
+        self._set_status("connecting")
+        capture = self._open()
+        if capture is None:
+            self._set_status("offline")
+            self._stop.wait(delay)
+            return min(delay * 1.5, 15.0)
+        self._set_status("live")
+        last_ok = time.time()
+        live = str(self.url).lower().startswith(("rtsp://", "http://", "https://"))
+        is_file = not live
+        try:
             while not self._stop.is_set():
-                ok, frame = capture.read()
+                try:
+                    ok, frame = capture.read()
+                except Exception:
+                    log.warning("Поток %s: чтение кадра оборвалось", self.name, exc_info=True)
+                    ok, frame = False, None
                 if not ok or frame is None:
                     if is_file:
                         capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
                         ok, frame = capture.read()
                         if ok and frame is not None:
-                            last_ok = time.time()
-                            self.frames += 1
-                            self.last_frame_ts = last_ok
-                            stored = frame.copy()
-                            with self._lock:
-                                self._latest = stored
-                            if self.on_frame:
-                                try:
-                                    self.on_frame(stored)
-                                except Exception:
-                                    log.exception("Ошибка обработчика кадра %s", self.name)
+                            self._store_frame(frame)
                             time.sleep(0.08)
+                            last_ok = time.time()
                             continue
                     if time.time() - last_ok > self.stall_seconds:
                         if not self._prefer_software and live:
@@ -148,23 +157,30 @@ class StreamDecoder:
                     time.sleep(0.05)
                     continue
                 last_ok = time.time()
-                self.frames += 1
-                self.last_frame_ts = last_ok
-                stored = frame.copy()
-                with self._lock:
-                    self._latest = stored
-                if self.on_frame:
-                    try:
-                        self.on_frame(stored)
-                    except Exception:
-                        log.exception("Ошибка обработчика кадра %s", self.name)
+                self._store_frame(frame)
                 if is_file:
                     time.sleep(0.08)
-            capture.release()
-            if not self._stop.is_set():
-                self._set_status("reconnecting")
-                self._stop.wait(self.reconnect_delay)
-        self._set_status("stopped")
+        finally:
+            try:
+                capture.release()
+            except Exception:
+                log.debug("Поток %s: захват уже закрыт", self.name, exc_info=True)
+        if not self._stop.is_set():
+            self._set_status("reconnecting")
+            self._stop.wait(self.reconnect_delay)
+        return self.reconnect_delay
+
+    def _store_frame(self, frame: np.ndarray) -> None:
+        self.frames += 1
+        self.last_frame_ts = time.time()
+        stored = frame.copy()
+        with self._lock:
+            self._latest = stored
+        if self.on_frame:
+            try:
+                self.on_frame(stored)
+            except Exception:
+                log.exception("Ошибка обработчика кадра %s", self.name)
 
 
 def _set_thread_normal_priority() -> None:
@@ -221,8 +237,8 @@ class _HwCapture:
             frame = next(self._frames)
         except StopIteration:
             return False, None
-        except Exception:
-            log.exception("Аппаратный декодер %s остановился", self.device)
+        except Exception as exc:
+            log.warning("Аппаратный декодер %s остановился: %s", self.device, exc)
             return False, None
         return True, frame.to_ndarray(format="bgr24")
 

@@ -131,6 +131,7 @@ def test_hevc_rps_warnings_are_collapsed():
     gate = FfmpegStderrGate(summary_every=30.0, lasting_after=8.0)
     first = gate.feed("[hevc @ 1] Error constructing the frame RPS.", 10.0)
     assert len(first) == 1
+    assert first[0][0] == "info"
     assert "ключевой кадр" in first[0][1]
     hidden = 0
     for index in range(40):

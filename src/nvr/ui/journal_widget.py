@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import threading
+
 from PySide6.QtCore import QDate, QDateTime, QTime, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
@@ -26,10 +28,13 @@ from nvr.models import Camera
 
 class JournalWidget(QWidget):
     openMoment = Signal(str, int, object)
+    loaded = Signal(int, object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.cameras: list[Camera] = []
+        self._reload_gen = 0
+        self.loaded.connect(self._apply_loaded)
         layout = QVBoxLayout(self)
         filters = QHBoxLayout()
         self.start = QDateTimeEdit(QDateTime(QDate.currentDate(), QTime(0, 0, 0)))
@@ -42,7 +47,7 @@ class JournalWidget(QWidget):
         self.kind.addItem("Транспорт", "vehicle")
         self.direction = QComboBox()
         self.direction.addItem("Все направления", "")
-        for item in ("вошёл", "вышел", "заехал", "выехал"):
+        for item in ("появился", "ушёл", "проехал", "вошёл", "вышел", "заехал", "выехал"):
             self.direction.addItem(item, item)
         self.channel = QComboBox()
         self.channel.addItem("Все каналы", "")
@@ -85,17 +90,42 @@ class JournalWidget(QWidget):
         self.channel.blockSignals(False)
 
     def reload(self) -> None:
-        start = self.start.dateTime().toPython()
-        end = self.end.dateTime().toPython()
-        key = str(self.channel.currentData() or "")
+        self._reload_gen += 1
+        gen = self._reload_gen
+        self.hint.setText("Загрузка журнала…")
+        query = {
+            "start": self.start.dateTime().toPython(),
+            "end": self.end.dateTime().toPython(),
+            "key": str(self.channel.currentData() or ""),
+            "kind": str(self.kind.currentData() or ""),
+            "direction": str(self.direction.currentData() or ""),
+            "backfill": not getattr(self, "_backfilled", False),
+        }
+        threading.Thread(target=self._reload_worker, args=(gen, query), name="journal-load", daemon=True).start()
+
+    def _reload_worker(self, gen: int, query: dict) -> None:
+        from nvr.journal import backfill_from_events
+
+        if query.get("backfill"):
+            try:
+                backfill_from_events()
+            except Exception:
+                pass
+        key = str(query.get("key") or "")
         events = filter_visits(
             load_visits(),
-            kind=str(self.kind.currentData() or ""),
-            direction=str(self.direction.currentData() or ""),
+            kind=str(query.get("kind") or ""),
+            direction=str(query.get("direction") or ""),
             channel_keys={key} if key else None,
-            start=start,
-            end=end,
+            start=query.get("start"),
+            end=query.get("end"),
         )
+        self.loaded.emit(gen, events)
+
+    def _apply_loaded(self, gen: int, events) -> None:
+        if gen != self._reload_gen:
+            return
+        self._backfilled = True
         self.list.clear()
         for event in reversed(events):
             moment = visit_moment(event)
@@ -104,6 +134,15 @@ class JournalWidget(QWidget):
             item = QListWidgetItem(f"{stamp}  {event.channel_name}: {kind} {event.direction}")
             item.setData(Qt.ItemDataRole.UserRole, event)
             self.list.addItem(item)
+        if self.list.count() == 0:
+            self.hint.setText(
+                "За этот период в журнале пусто. Запись появится, когда камера подтвердит человека или транспорт. "
+                "Линию прохода рисовать не обязательно: без неё журнал пишет «появился», «ушёл» и «проехал». "
+                "Если линия или зона уже нарисованы, дополнительно пишутся «вошёл» и «вышел»."
+            )
+            self.preview.setText("Снимок прохода")
+        else:
+            self.hint.setText("Двойной щелчок открывает архив на этом моменте.")
 
     def _show_item(self, item: QListWidgetItem | None, _prev=None) -> None:
         if item is None:

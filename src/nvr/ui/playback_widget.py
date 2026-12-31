@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -478,6 +479,8 @@ class TimelineWidget(QWidget):
 
 
 class PlaybackWidget(QWidget):
+    searchReady = Signal(int, object)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.storage = Path.home()
@@ -496,6 +499,9 @@ class PlaybackWidget(QWidget):
         self._recording_keys: set[str] = set()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
+        self._search_gen = 0
+        self._close_thread: threading.Thread | None = None
+        self.searchReady.connect(self._apply_search)
         self._build()
 
     def _build(self) -> None:
@@ -656,9 +662,12 @@ class PlaybackWidget(QWidget):
             edit.setDisplayFormat("dd.MM.yyyy HH:mm")
             edit.setCalendarPopup(True)
             edit.setMinimumWidth(118)
+        today = datetime.now()
+        self.start_edit.setDateTime(QDateTime(QDate(today.year, today.month, today.day), QTime(0, 0, 0)))
+        self.end_edit.setDateTime(QDateTime(QDate(today.year, today.month, today.day), QTime(23, 59, 59)))
         self.btn_search = QPushButton("Найти записи")
         self.btn_search.setObjectName("PrimaryButton")
-        self.btn_search.clicked.connect(self.search)
+        self.btn_search.clicked.connect(self.search_async)
         filter_layout.addWidget(self.btn_search)
         side_layout.addWidget(filter_panel)
 
@@ -744,6 +753,22 @@ class PlaybackWidget(QWidget):
         self.storage = Path(storage)
         self._fill_tree()
         days = days_with_recordings(self.storage)
+        self._apply_days(days)
+        self.search()
+
+    def set_context_async(self, cameras: list[Camera], storage: str) -> None:
+        self.cameras = cameras
+        self.storage = Path(storage)
+        self._fill_tree()
+        self.timeline_clock.setText("Чтение архива…")
+
+        def _work() -> None:
+            days = days_with_recordings(self.storage)
+            self.searchReady.emit(-1, {"days": days})
+
+        threading.Thread(target=_work, name="archive-days", daemon=True).start()
+
+    def _apply_days(self, days) -> None:
         self.calendar.set_recorded_days(days)
         day = datetime.now()
         if days:
@@ -752,7 +777,34 @@ class PlaybackWidget(QWidget):
         self.calendar.setSelectedDate(QDate(day.year, day.month, day.day))
         self.start_edit.setDateTime(QDateTime(QDate(day.year, day.month, day.day), QTime(0, 0, 0)))
         self.end_edit.setDateTime(QDateTime(QDate(day.year, day.month, day.day), QTime(23, 59, 59)))
-        self.search()
+
+    def search_async(self) -> None:
+        self._search_gen += 1
+        gen = self._search_gen
+        start = self.start_edit.dateTime().toPython()
+        end = self.end_edit.dateTime().toPython()
+        kind = self.kind_box.currentData() or KIND_ALL
+        storage = self.storage
+        checked = self._checked_channels()
+        layout_size = self.layout_size
+        self.timeline_clock.setText("Поиск записей…")
+
+        def _work() -> None:
+            day = datetime(start.year, start.month, start.day)
+            loaded = load_day_segments(storage, day, kind=kind, range_start=start, range_end=end)
+            marked = days_with_recordings(storage)
+            self.searchReady.emit(gen, {"loaded": loaded, "checked": checked, "layout": layout_size, "start": start, "day": day, "marked": marked})
+
+        threading.Thread(target=_work, name="archive-search", daemon=True).start()
+
+    def _apply_search(self, gen: int, payload: dict) -> None:
+        if gen == -1:
+            self._apply_days(payload.get("days") or set())
+            self.search_async()
+            return
+        if gen != self._search_gen:
+            return
+        self._finish_search(payload)
 
     def search(self) -> None:
         start = self.start_edit.dateTime().toPython()
@@ -766,12 +818,29 @@ class PlaybackWidget(QWidget):
             range_start=start,
             range_end=end,
         )
-        checked = self._checked_channels()
+        marked = days_with_recordings(self.storage)
+        self._finish_search(
+            {
+                "loaded": loaded,
+                "checked": self._checked_channels(),
+                "layout": self.layout_size,
+                "start": start,
+                "day": day,
+                "marked": marked,
+            },
+            seek_now=True,
+        )
+
+    def _finish_search(self, payload: dict, seek_now: bool = False) -> None:
+        loaded = payload["loaded"]
+        checked = payload["checked"]
+        start = payload["start"]
+        day = payload["day"]
         for player in self.players:
             player.close()
         self.cells = []
         self.players = []
-        for camera, channel in checked[: self.layout_size]:
+        for camera, channel in checked[: int(payload.get("layout") or self.layout_size)]:
             split = len(camera.channels()) > 1
             segments = segments_for_channel(loaded, camera.id, channel.index, split=split)
             player = ArchivePlayer()
@@ -796,10 +865,14 @@ class PlaybackWidget(QWidget):
             if cell["segments"]:
                 first = cell["segments"][0].started_at
                 break
-        self.seek(first or start)
-        marked = days_with_recordings(self.storage)
+        marked = set(payload.get("marked") or [])
         marked.update(segment.started_at.strftime("%Y-%m-%d") for cell in self.cells for segment in cell["segments"])
         self.calendar.set_recorded_days(marked)
+        moment = first or start
+        if seek_now:
+            self.seek(moment)
+        else:
+            QTimer.singleShot(0, lambda moment=moment: self.seek(moment))
 
     def seek(self, moment: datetime) -> None:
         self.playhead = moment
@@ -832,8 +905,42 @@ class PlaybackWidget(QWidget):
         self.playing = False
         self._timer.stop()
         set_button_icon(self.btn_play, "play", "#22d3ee", 24)
-        for player in self.players:
-            player.close()
+        self._close_players_async()
+
+    def _close_players_async(self) -> None:
+        players = list(self.players)
+        if not players:
+            return
+
+        def _work() -> None:
+            for player in players:
+                try:
+                    player.close()
+                except Exception:
+                    log.debug("Архивный декодер не закрылся сразу", exc_info=True)
+
+        self._close_thread = threading.Thread(target=_work, name="archive-close", daemon=True)
+        self._close_thread.start()
+
+    def pause_hidden(self) -> None:
+        """Уход с вкладки архива закрывает декодеры, чтобы они не держали кадры и процессор."""
+        self._resume_playhead = self.playhead
+        self._was_playing = self.playing
+        self.stop()
+
+    def resume_visible(self) -> None:
+        if self._close_thread is not None and self._close_thread.is_alive():
+            QTimer.singleShot(40, self.resume_visible)
+            return
+        if not self.players:
+            return
+        moment = getattr(self, "_resume_playhead", None) or self.playhead
+        self.seek(moment)
+        if getattr(self, "_was_playing", False):
+            self.playing = True
+            set_button_icon(self.btn_play, "pause", "#22d3ee", 24)
+            self._timer.start(self._interval_ms())
+        self._was_playing = False
 
     def step(self, direction: int) -> None:
         self.playing = False
@@ -1035,12 +1142,12 @@ class PlaybackWidget(QWidget):
     def _calendar_picked(self, date: QDate) -> None:
         self.start_edit.setDateTime(QDateTime(date, QTime(0, 0, 0)))
         self.end_edit.setDateTime(QDateTime(date, QTime(23, 59, 59)))
-        self.search()
+        self.search_async()
 
     def _layout_changed(self) -> None:
         self.layout_size = int(self.grid_box.currentData() or 4)
         self.enlarged = False
-        self.search()
+        self.search_async()
 
     def _scrub(self, moment: datetime) -> None:
         self._scrub_moment = moment

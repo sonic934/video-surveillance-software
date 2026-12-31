@@ -179,6 +179,11 @@ def load_settings(path: Path | None = None) -> AppSettings:
         if keep_cipher:
             loaded._keep_cipher = keep_cipher
     settings.cameras = cameras
+    if not settings.visit_journal_default_on:
+        for camera in settings.cameras:
+            if not any(camera.channel_visit_enabled):
+                camera.channel_visit_enabled = [True] * max(1, len(camera.channels()))
+        settings.visit_journal_default_on = True
     settings._notify_keep = notify_keep
     settings._remote_keep = remote_keep
     if not settings.recording.storage_path:

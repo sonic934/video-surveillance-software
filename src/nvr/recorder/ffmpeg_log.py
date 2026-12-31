@@ -35,7 +35,7 @@ class FfmpegStderrGate:
             self._lasting_logged = False
             return [
                 (
-                    "warning",
+                    "info",
                     f"{line} (декодер ждёт ключевой кадр после старта посередине GOP, повторы будут свёрнуты)",
                 )
             ]
@@ -46,13 +46,13 @@ class FfmpegStderrGate:
             self._last_summary = now
             messages.append(
                 (
-                    "warning",
+                    "info",
                     f"HEVC всё ещё не собирает опорные кадры, повторов {self._count}. Это уже не только старт записи.",
                 )
             )
         elif now - self._last_summary >= self.summary_every:
             self._last_summary = now
-            messages.append(("warning", f"повтор предупреждений HEVC: {self._count}"))
+            messages.append(("info", f"повтор предупреждений HEVC: {self._count}"))
         return messages
 
     def flush(self) -> list[tuple[str, str]]:

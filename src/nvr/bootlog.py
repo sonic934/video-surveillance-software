@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import faulthandler
 import logging
+import re
 import sys
 import threading
 import traceback
@@ -15,6 +16,17 @@ log = logging.getLogger("nvr.boot")
 
 _FAULT_HANDLE = None
 _HOOKS_INSTALLED = False
+_BOT_URL = re.compile(r"/bot[^/\s\"']+/", re.IGNORECASE)
+
+
+def redact_secrets(text: str) -> str:
+    """Убирает токен Telegram из URL вида /bot<token>/."""
+    return _BOT_URL.sub("/bot<redacted>/", text or "")
+
+
+class RedactingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_secrets(super().format(record))
 
 
 def boot_log(message: str) -> None:
@@ -32,7 +44,7 @@ def setup_logging() -> Path:
     path = log_file()
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    formatter = RedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     already = any(
         isinstance(handler, logging.FileHandler) and Path(getattr(handler, "baseFilename", "")) == path
         for handler in root.handlers
@@ -41,6 +53,10 @@ def setup_logging() -> Path:
         file_handler = logging.FileHandler(path, encoding="utf-8")
         file_handler.setFormatter(formatter)
         root.addHandler(file_handler)
+    else:
+        for handler in root.handlers:
+            if isinstance(handler, logging.FileHandler) and Path(getattr(handler, "baseFilename", "")) == path:
+                handler.setFormatter(formatter)
     if sys.stdout is not None and not any(isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler) for handler in root.handlers):
         stream_handler = logging.StreamHandler(sys.stdout)
         stream_handler.setFormatter(formatter)
@@ -70,8 +86,12 @@ def install_exception_hooks() -> None:
     _HOOKS_INSTALLED = True
 
 
+def fault_handle():
+    return _FAULT_HANDLE
+
+
 def _format_exception(exc_type, exc, tb) -> str:
-    return "".join(traceback.format_exception(exc_type, exc, tb))
+    return redact_secrets("".join(traceback.format_exception(exc_type, exc, tb)))
 
 
 def _excepthook(exc_type, exc, tb) -> None:

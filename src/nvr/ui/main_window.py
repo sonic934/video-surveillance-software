@@ -95,6 +95,7 @@ RECORD_CPU_HINT = (
 class FrameBridge(QObject):
     frameReady = Signal(str, object)
     statusReady = Signal(str, str)
+    usageReady = Signal(int, float)
 
 
 class PtzLoadWorker(QThread):
@@ -197,6 +198,7 @@ class MainWindow(QMainWindow):
         self.presenter = LivePresenter(self.streams, self.recorder)
         self.bridge = FrameBridge()
         self.bridge.statusReady.connect(self._on_status_ui)
+        self.bridge.usageReady.connect(self._apply_archive_usage)
         self.selected_channel_key = settings.selected_channel_key
         self.selected_camera_id = settings.selected_camera_id
         self.motion_flags: dict[str, float] = {}
@@ -248,8 +250,18 @@ class MainWindow(QMainWindow):
         self.frame_timer = QTimer(self)
         self.frame_timer.timeout.connect(self._poll_frames)
         self.frame_timer.start(40)
+        self.notify_timer = QTimer(self)
+        self.notify_timer.timeout.connect(self._refresh_notify_status)
+        self.notify_timer.start(3000)
         cpu_percent()
         self._refresh_all()
+        try:
+            from nvr.bootlog import fault_handle
+            from nvr.gui_watchdog import start_gui_watchdog
+
+            start_gui_watchdog(fault_handle())
+        except Exception:
+            log.exception("Не удалось запустить сторож GUI")
         self._setup_tray()
         self.apply_access()
 
@@ -260,6 +272,7 @@ class MainWindow(QMainWindow):
         self._runtime_started = True
         self.recorder.start()
         self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
+        self.recorder.notifier.bind_settings(self.recorder.notify_settings)
         self._sync_remote()
         self.presenter.start()
         apply_process_priority(self.settings.raise_process_priority)
@@ -268,6 +281,21 @@ class MainWindow(QMainWindow):
         self._update_stats()
         if self.start_in_tray and self._tray_ready():
             self.hide_to_tray()
+
+    def schedule_journal_backfill(self) -> None:
+        import threading
+
+        def _work() -> None:
+            try:
+                from nvr.journal import backfill_from_events
+
+                imported = backfill_from_events()
+                if imported:
+                    log.info("В журнал перенесено событий детекции: %s", imported)
+            except Exception:
+                log.exception("Не удалось перенести события детекции в журнал")
+
+        threading.Thread(target=_work, name="journal-backfill", daemon=True).start()
 
     def schedule_startup_update_check(self) -> None:
         if self.demo or not self.settings.check_updates:
@@ -503,9 +531,27 @@ class MainWindow(QMainWindow):
         return page
 
     def _show_tab(self, index: int) -> None:
+        previous = self.stack.currentIndex()
+        if 0 <= index < len(self.tab_buttons):
+            self.tab_buttons[index].setChecked(True)
         self.stack.setCurrentIndex(index)
+        if previous == 1 and index != 1:
+            self.playback.pause_hidden()
         if index == 1:
-            self.playback.set_context(self.settings.cameras, self.settings.recording.storage_path)
+            self.playback.cameras = self.settings.cameras
+            self.playback.storage = Path(self.settings.recording.storage_path)
+            self.playback._fill_tree()
+        QTimer.singleShot(0, lambda index=index: self._after_tab(index))
+
+    def _after_tab(self, index: int) -> None:
+        if self.stack.currentIndex() != index:
+            return
+        if index == 1:
+            storage = self.settings.recording.storage_path
+            if getattr(self.playback, "storage", None) == Path(storage) and self.playback.players:
+                self.playback.resume_visible()
+            else:
+                self.playback.set_context_async(self.settings.cameras, storage)
             online = {camera.id for camera in self.settings.cameras if (stream := self.streams.get(camera.id)) and stream.status == "live"}
             self.playback.set_online(online)
             recording_keys: set[str] = set()
@@ -523,6 +569,7 @@ class MainWindow(QMainWindow):
             self.settings_page.load(self.settings)
             self.settings_page.set_cameras(self.settings.cameras)
             self.settings_page.set_detect_status(self.recorder.objects.status_text())
+            self.settings_page.set_notify_status(self.recorder.notifier.status_text())
             self._refresh_archive_usage(force=True)
         if index == 4:
             self.journal.set_cameras(self.settings.cameras)
@@ -822,6 +869,17 @@ class MainWindow(QMainWindow):
             return
         self._finish_add_camera(camera)
 
+    def _live_camera_frame(self, camera_id: str):
+        stream = self.streams.get(camera_id)
+        if stream is None:
+            return None
+        frame = stream.latest_frame("main")
+        if frame is None:
+            frame = stream.latest_frame("sub")
+        if frame is None:
+            frame = stream.latest_frame()
+        return None if frame is None else frame.copy()
+
     def edit_camera(self, camera_id: str) -> None:
         if not self._require(PERM_CAMERAS):
             return
@@ -829,6 +887,7 @@ class MainWindow(QMainWindow):
         if not camera:
             return
         dialog = CameraDialog(camera, parent=self)
+        dialog.frame_provider = lambda camera_id=camera.id: self._live_camera_frame(camera_id)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         dialog.result_camera()
@@ -1010,6 +1069,7 @@ class MainWindow(QMainWindow):
                 keep.pop(key, None)
         self.settings._notify_keep = keep
         self.recorder.notify_settings = NotifySettings.from_dict(self.settings.notify)
+        self.recorder.notifier.bind_settings(self.recorder.notify_settings)
         self._sync_remote()
         self.recorder.force_stop = self.settings.recording.mode == "off"
         if self.settings.recording.mode != "off":
@@ -1043,6 +1103,7 @@ class MainWindow(QMainWindow):
             if stream and stream.status == "live":
                 online += 1
         self.chip_online.setText(f"● {online} онлайн")
+        self._restart_dead_streams()
         if self._runtime_started:
             self.recorder.start()
         recording = any(self.recorder.is_recording(camera.id) for camera in self.settings.cameras)
@@ -1067,14 +1128,43 @@ class MainWindow(QMainWindow):
             self._last_recording_error = text
         self.statusBar().showMessage(text, 4000)
 
+    def _refresh_notify_status(self) -> None:
+        if self.stack.currentIndex() == 3:
+            self.settings_page.set_notify_status(self.recorder.notifier.status_text())
+
+    def _restart_dead_streams(self) -> None:
+        if not self._runtime_started:
+            return
+        for camera in self.settings.cameras:
+            stream = self.streams.get(camera.id)
+            if stream is None:
+                continue
+            for decoder in list(stream.decoders.values()):
+                if not decoder.is_alive() and decoder.status != "stopped":
+                    log.warning("Поток %s остановился, запускаю снова", decoder.name)
+                    decoder.start()
+
     def _refresh_archive_usage(self, force: bool = False) -> None:
         now = datetime.now().timestamp()
         if not force and now - self._usage_checked_at < 5:
             return
+        if getattr(self, "_usage_busy", False):
+            return
         self._usage_checked_at = now
+        self._usage_busy = True
         path = self.settings.recording.storage_path
         quota = float(self.settings.recording.max_archive_gb or 50)
-        used_bytes = archive_usage_bytes(Path(path)) if path else 0
+
+        def _work() -> None:
+            used_bytes = archive_usage_bytes(Path(path)) if path else 0
+            self.bridge.usageReady.emit(used_bytes, quota)
+
+        import threading
+
+        threading.Thread(target=_work, name="archive-usage", daemon=True).start()
+
+    def _apply_archive_usage(self, used_bytes: int, quota: float) -> None:
+        self._usage_busy = False
         used = used_bytes / (1024 ** 3)
         text = format_archive_usage(used_bytes, quota)
         self.lbl_disk.setText(text)

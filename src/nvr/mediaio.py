@@ -37,6 +37,45 @@ def read_image(path: str | Path) -> np.ndarray | None:
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
 
+def grab_rtsp_frame(url: str, timeout: float = 8.0) -> np.ndarray | None:
+    """Берёт один свежий кадр с RTSP через FFmpeg, если живой кадр ещё не готов."""
+    if not url:
+        return None
+    import subprocess
+
+    from nvr.recorder.ffmpeg import find_ffmpeg
+    from nvr.winproc import hidden_kwargs
+
+    command = [
+        find_ffmpeg(),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-rtsp_transport",
+        "tcp",
+        "-i",
+        url,
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "pipe:1",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=timeout, **hidden_kwargs())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0 or not result.stdout:
+        return None
+    data = np.frombuffer(result.stdout, dtype=np.uint8)
+    frame = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    if frame is None or frame.size == 0:
+        return None
+    return frame
+
+
 def open_capture(source: str) -> cv2.VideoCapture:
     """Открывает RTSP или локальный файл, в том числе с кириллицей в пути."""
     capture = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
