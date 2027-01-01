@@ -22,13 +22,13 @@ def test_password_is_hashed_and_checked(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     path = tmp_path / "users.json"
-    upsert_user("Даниил", "secret1", ROLE_ADMIN, path)
+    upsert_user("Даниил", "secret12", ROLE_ADMIN, path)
     raw = path.read_text(encoding="utf-8")
-    assert "secret1" not in raw
+    assert "secret12" not in raw
     assert "password_hash" in raw
-    assert authenticate("Даниил", "secret1", path) is not None
+    assert authenticate("Даниил", "secret12", path) is not None
     assert authenticate("Даниил", "wrong-password", path) is None
-    assert authenticate("нет", "secret1", path) is None
+    assert authenticate("нет", "secret12", path) is None
 
 
 def test_roles_restrict_sensitive_actions():
@@ -47,8 +47,8 @@ def test_roles_restrict_sensitive_actions():
 
 def test_last_admin_cannot_be_removed(tmp_path):
     path = tmp_path / "users.json"
-    upsert_user("admin", "secret1", ROLE_ADMIN, path)
-    upsert_user("guard", "secret1", ROLE_VIEWER, path)
+    upsert_user("admin", "secret12", ROLE_ADMIN, path)
+    upsert_user("guard", "secret12", ROLE_VIEWER, path)
     try:
         delete_user("admin", path)
         raised = False
@@ -61,7 +61,7 @@ def test_last_admin_cannot_be_removed(tmp_path):
 
 def test_disable_auth_removes_users_file(tmp_path):
     path = tmp_path / "users.json"
-    upsert_user("admin", "secret1", ROLE_ADMIN, path)
+    upsert_user("admin", "secret12", ROLE_ADMIN, path)
     disable_auth(path)
     assert not path.exists()
     assert load_users(path) == []

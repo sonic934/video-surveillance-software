@@ -458,6 +458,13 @@ class OnvifClient:
                 url = main.snapshot_uri
         if not url:
             raise OnvifError("URI снимка недоступен")
+        url = align_url_host(url, self.host, self.port, rewrite_port=True)
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"}:
+            raise OnvifError("Некорректный адрес снимка")
+        camera_host = (self.host or "").lower().strip("[]")
+        if (parsed.hostname or "").lower() != camera_host:
+            raise OnvifError("Адрес снимка не принадлежит этой камере")
         auth_handlers = [None]
         if self.username:
             auth_handlers = [
@@ -471,6 +478,9 @@ class OnvifClient:
                 if response.status_code == 401:
                     continue
                 response.raise_for_status()
+                final_host = (urlparse(response.url).hostname or "").lower()
+                if final_host != camera_host:
+                    raise OnvifError("Адрес снимка не принадлежит этой камере")
                 if response.content:
                     return response.content
             except requests.RequestException as exc:

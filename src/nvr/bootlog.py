@@ -19,11 +19,20 @@ _HOOKS_INSTALLED = False
 _DIALOG_SHOWN = False
 _DIALOG_LOCK = threading.Lock()
 _BOT_URL = re.compile(r"/bot[^/\s\"']+/", re.IGNORECASE)
+_URL_USERINFO = re.compile(r"(://[^:/?#\s]+):([^@/?#\s]+)@", re.IGNORECASE)
+_QUERY_SECRET = re.compile(
+    r"([?&](?:password|passwd|pwd|access_token|token)=)([^&\s\"']+)",
+    re.IGNORECASE,
+)
 
 
 def redact_secrets(text: str) -> str:
-    """Убирает токен Telegram из URL вида /bot<token>/."""
-    return _BOT_URL.sub("/bot<redacted>/", text or "")
+    """Убирает токен Telegram, пароль из RTSP/HTTP URL и секреты из query-строки."""
+    value = text or ""
+    value = _BOT_URL.sub("/bot<redacted>/", value)
+    value = _URL_USERINFO.sub(r"\1:<redacted>@", value)
+    value = _QUERY_SECRET.sub(r"\1<redacted>", value)
+    return value
 
 
 class RedactingFormatter(logging.Formatter):

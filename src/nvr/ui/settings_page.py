@@ -318,7 +318,8 @@ class SettingsPage(QWidget):
         remote_form.addRow(self.remote_qr)
         remote_form.addRow(
             _hint(
-                "Сервер слушает локальную сеть. Для доступа извне используйте VPN или проброс порта на роутере. "
+                "Сервер слушает локальную сеть по HTTP. Сначала создайте пользователя: без него телефон не войдёт. "
+                "Для доступа извне используйте VPN. Не открывайте порт в интернет без VPN. "
                 "Облачного посредника нет. Вход — код сопряжения и пользователь программы."
             )
         )
@@ -383,7 +384,7 @@ class SettingsPage(QWidget):
         self.user_name = QLineEdit()
         self.user_password = QLineEdit()
         self.user_password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.user_password.setPlaceholderText("не короче 6 символов")
+        self.user_password.setPlaceholderText("не короче 8 символов")
         self.user_role = QComboBox()
         self.user_role.addItem(ROLE_LABELS[ROLE_ADMIN], ROLE_ADMIN)
         self.user_role.addItem(ROLE_LABELS[ROLE_OPERATOR], ROLE_OPERATOR)
@@ -716,6 +717,9 @@ class SettingsPage(QWidget):
             return
         self.user_password.clear()
         self.reload_users()
+        sync = getattr(self.window(), "_sync_remote", None)
+        if callable(sync):
+            sync()
         QMessageBox.information(self, "Пользователи", "Пользователь сохранён. Пароль записан только в виде хеша.")
 
     def _delete_user(self) -> None:

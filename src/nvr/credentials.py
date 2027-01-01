@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import sys
 from pathlib import Path
@@ -14,6 +15,8 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
 from nvr.paths import app_data_dir
+
+log = logging.getLogger(__name__)
 
 PREFIX_DPAPI = "dpapi:"
 PREFIX_FERNET = "fernet:"
@@ -103,7 +106,7 @@ def encrypt_secret(plain: str) -> str:
             protected = _dpapi_protect(raw)
             return PREFIX_DPAPI + base64.b64encode(protected).decode("ascii")
         except Exception:
-            pass
+            log.warning("DPAPI недоступен, пароль будет защищён ключом в каталоге данных")
     token = _load_or_create_fernet().encrypt(raw)
     return PREFIX_FERNET + token.decode("ascii")
 

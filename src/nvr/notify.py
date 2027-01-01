@@ -549,7 +549,9 @@ def send_vk(token: str, peer_id: str, text: str, jpeg: bytes | None = None) -> N
         ).json()
         if "error" in upload:
             raise RuntimeError(upload["error"].get("error_msg") or "VK upload server")
-        upload_url = upload["response"]["upload_url"]
+        upload_url = str(upload["response"]["upload_url"] or "")
+        if not upload_url.lower().startswith("https://"):
+            raise RuntimeError("VK upload server")
         posted = requests.post(upload_url, files={"photo": ("alarm.jpg", jpeg, "image/jpeg")}, timeout=timeout).json()
         saved = requests.get(
             "https://api.vk.com/method/photos.saveMessagesPhoto",

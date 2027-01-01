@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import requests
+from urllib.parse import urlparse
 
 from nvr import __version__
 from nvr.paths import app_data_dir
@@ -29,6 +30,33 @@ INSTALL_ARGS = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICA
 
 _API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
 _SEMVER = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)")
+_GITHUB_HOSTS = {
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
+
+
+def allowed_update_url(url: str) -> bool:
+    parsed = urlparse(url or "")
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in _GITHUB_HOSTS or host.endswith(".githubusercontent.com"):
+        return True
+    override = os.environ.get("ONVIFNVR_RELEASES_URL", "").strip()
+    if not override:
+        return False
+    override_host = (urlparse(override).hostname or "").lower()
+    return bool(override_host) and host == override_host
+
+
+def require_update_url(url: str) -> str:
+    if not allowed_update_url(url):
+        raise ValueError("Адрес обновления должен быть HTTPS и вести на GitHub")
+    return url
 
 
 @dataclass
@@ -69,7 +97,7 @@ def latest_release_url(owner: str = GITHUB_OWNER, repo: str = GITHUB_REPO) -> st
     override = os.environ.get("ONVIFNVR_RELEASES_URL", "").strip()
     if override:
         log.info("Обновление: адрес списка релизов задан через ONVIFNVR_RELEASES_URL")
-        return override
+        return require_update_url(override)
     return _API.format(owner=owner, repo=repo)
 
 
@@ -112,7 +140,7 @@ def fetch_latest_release(
     repo: str = GITHUB_REPO,
     timeout: float = 15.0,
 ) -> ReleaseInfo:
-    response = requests.get(latest_release_url(owner, repo), headers=_headers(), timeout=timeout)
+    response = requests.get(require_update_url(latest_release_url(owner, repo)), headers=_headers(), timeout=timeout)
     if response.status_code == 404:
         raise FileNotFoundError("Репозиторий или релиз GitHub не найден")
     response.raise_for_status()
@@ -180,9 +208,11 @@ def download_file(
     timeout: float = 30.0,
 ) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    url = require_update_url(url)
     log.info("Обновление: загрузка %s -> %s", url, dest)
     with requests.get(url, headers=_headers(), stream=True, timeout=timeout) as response:
         response.raise_for_status()
+        require_update_url(response.url)
         total = int(response.headers.get("Content-Length") or 0)
         done = 0
         with dest.open("wb") as handle:
@@ -200,8 +230,9 @@ def download_file(
 def verify_download(path: Path, sha_url: str) -> None:
     if not sha_url:
         raise ValueError("Нет адреса файла SHA-256")
-    response = requests.get(sha_url, headers=_headers(), timeout=15)
+    response = requests.get(require_update_url(sha_url), headers=_headers(), timeout=15)
     response.raise_for_status()
+    require_update_url(response.url)
     expected = parse_sha256_text(response.text)
     actual = file_sha256(path)
     log.info("Обновление: SHA-256 файла %s, ожидалось %s", actual, expected)

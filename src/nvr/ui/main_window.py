@@ -1102,14 +1102,20 @@ class MainWindow(QMainWindow):
 
     def _sync_remote(self) -> None:
         if self.settings.remote_enabled:
-            if not self.settings.remote_token:
-                self.settings.remote_token = new_pair_token()
-                self._persist()
-            try:
-                self.remote.start(self.settings.remote_port, self.settings.remote_token)
-            except OSError:
-                log.exception("Не удалось запустить сервер телефона")
+            from nvr.users import load_users
+
+            if not load_users():
+                log.warning("Сервер телефона не запущен: сначала создайте пользователя программы")
                 self.remote.stop()
+            else:
+                if not self.settings.remote_token:
+                    self.settings.remote_token = new_pair_token()
+                    self._persist()
+                try:
+                    self.remote.start(self.settings.remote_port, self.settings.remote_token)
+                except OSError:
+                    log.exception("Не удалось запустить сервер телефона")
+                    self.remote.stop()
         else:
             self.remote.stop()
         self.settings_page.show_pairing(self.settings.remote_token, self.settings.remote_port)
@@ -1736,7 +1742,9 @@ class WindowHub(RemoteHub):
             if event_id(event) != wanted or not event.snapshot:
                 continue
             path = Path(event.snapshot)
-            if path.exists():
+            from nvr.events import allowed_snapshot_path
+
+            if allowed_snapshot_path(path):
                 return path.read_bytes()
         return None
 

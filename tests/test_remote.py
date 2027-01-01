@@ -43,7 +43,7 @@ def test_pairing_payload():
 def test_remote_login_and_live_frame(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
-    upsert_user("admin", "secret1", "admin")
+    upsert_user("admin", "secret12", "admin")
     server = RemoteServer(FakeHub())
     server.start(18765, "pair-token")
     try:
@@ -51,7 +51,7 @@ def test_remote_login_and_live_frame(tmp_path, monkeypatch):
         assert code == 401
         code, raw = _call(
             "http://127.0.0.1:18765/api/login",
-            payload={"pair_token": "pair-token", "username": "admin", "password": "secret1"},
+            payload={"pair_token": "pair-token", "username": "admin", "password": "secret12"},
         )
         assert code == 200
         token = json.loads(raw.decode("utf-8"))["token"]
@@ -71,7 +71,7 @@ def test_remote_login_and_live_frame(tmp_path, monkeypatch):
         assert b"--frame" in chunk
         code, _ = _call(
             "http://127.0.0.1:18765/api/login",
-            payload={"pair_token": "wrong", "username": "admin", "password": "secret1"},
+            payload={"pair_token": "wrong", "username": "admin", "password": "secret12"},
         )
         assert code == 403
     finally:
