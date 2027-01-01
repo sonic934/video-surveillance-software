@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from nvr.bootlog import redact_secrets
 from nvr.archive.catalog import camera_dir
 from nvr.archive.kinds import kind_for_mode, write_kind
 import cv2
@@ -337,7 +338,7 @@ class RecordJob:
                     daemon=True,
                 )
                 self._stderr_thread.start()
-                log.info("Запись %s: %s", self.target.name, " ".join(command))
+                log.info("Запись %s: %s", self.target.name, redact_secrets(" ".join(command)))
             except OSError as exc:
                 self.last_error = str(exc)
                 self.recording = False
@@ -501,7 +502,7 @@ class RecordJob:
                     self._audio_codec = info.codec
                     self._audio_url = info.url or self.target.url
                     self.camera.audio_rtsp = self._audio_url
-                    log.info("Запись %s: найден звук %s на %s", self.target.name, info.codec, info.url)
+                    log.info("Запись %s: найден звук %s на %s", self.target.name, info.codec, redact_secrets(info.url or ""))
                     if self.process is not None and self.process.poll() is None:
                         self._audio_restart = True
                 else:
@@ -710,7 +711,7 @@ class RecordJob:
         gate = FfmpegStderrGate()
         try:
             for raw in iter(stream.readline, b""):
-                line = raw.decode("utf-8", errors="replace").strip()
+                line = redact_secrets(raw.decode("utf-8", errors="replace").strip())
                 if not line:
                     continue
                 if rejected_rtsp_option(line):

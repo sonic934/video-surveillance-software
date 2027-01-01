@@ -279,7 +279,9 @@ def _tcp_open(host: str, port: int, timeout: float = 1.5) -> bool:
 
 
 def _safe_url(url: str) -> str:
-    return re.sub(r"://([^:/@]+):([^@]+)@", r"://\1:<redacted>@", url or "")
+    from nvr.bootlog import redact_secrets
+
+    return redact_secrets(url or "")
 
 
 def audio_encode_args(codec: str | None, input_index: int = 0) -> list[str]:
@@ -381,7 +383,7 @@ class StreamAudio:
                     self.output.write(array.tobytes())
         except Exception as exc:
             self.error = str(exc)
-            log.info("Звук %s недоступен: %s", self.url, exc)
+            log.info("Звук %s недоступен: %s", _safe_url(self.url), exc)
         finally:
             if container is not None:
                 try:

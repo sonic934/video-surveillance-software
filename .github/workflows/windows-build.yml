@@ -17,7 +17,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          pip install -r requirements-dev.txt pip-audit
+      - name: Audit dependencies
+        run: pip-audit -r requirements.txt
       - name: Fetch detection model
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1

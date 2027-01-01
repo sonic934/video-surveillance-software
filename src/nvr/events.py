@@ -142,6 +142,21 @@ def make_event(
     )
 
 
+def allowed_snapshot_path(path: Path) -> bool:
+    """Снимок события можно отдать наружу только из каталога данных программы."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    if resolved.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        return False
+    try:
+        resolved.relative_to(app_data_dir().resolve())
+    except ValueError:
+        return False
+    return resolved.is_file()
+
+
 def event_id(event: DetectEvent) -> str:
     stamp = event.at.replace(":", "").replace("-", "")
     channel = event.channel_key.replace(":", "-")

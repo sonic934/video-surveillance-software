@@ -12,3 +12,15 @@ build/
 .idea/
 .vscode/
 resources/models/*.onnx
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+secret.key
+settings.json
+settings.json.bak
+users.json

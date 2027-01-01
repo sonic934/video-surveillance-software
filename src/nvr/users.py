@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 USERS_NAME = "users.json"
 PBKDF2_ITERATIONS = 210_000
-MIN_PASSWORD_LEN = 6
+MIN_PASSWORD_LEN = 8
 
 
 @dataclass
@@ -98,6 +98,10 @@ def save_users(users: list[User], path: Path | None = None) -> None:
     tmp = file_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(file_path)
+    try:
+        os.chmod(file_path, 0o600)
+    except OSError:
+        pass
 
 
 def auth_enabled(path: Path | None = None) -> bool:

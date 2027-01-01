@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import sys
 import threading
@@ -52,6 +53,41 @@ MODEL_MIN_BYTES = {
     "yolov8n": 5_000_000,
     "yolov8s": 20_000_000,
 }
+MODEL_SHA256 = {
+    "yolov8n": "b2bc52f40e8e1c532427d5bde3575a5d5b571b739fab2c6df443733ed1589cbd",
+    "yolov8s": "111b9b7df6f1256ec4fa9c9258f10bd824a48da75f7bc575d2f2634c2171ebf7",
+}
+_HASH_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def model_hash_ok(path: Path, model_name: str) -> bool:
+    expected = MODEL_SHA256.get(model_name)
+    if not expected:
+        return True
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    key = (str(path), int(stat.st_mtime), int(stat.st_size))
+    cached = _HASH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ok = file_sha256(path) == expected
+    if not ok:
+        log.warning("Модель %s не совпала с ожидаемой контрольной суммой: %s", model_name, path)
+    _HASH_CACHE[key] = ok
+    return ok
 
 
 def user_model_dir() -> Path:
@@ -100,7 +136,7 @@ def load_onnx_net(path: Path):
 def find_model_file(model_name: str = "yolov8n") -> Path | None:
     minimum = MODEL_MIN_BYTES.get(model_name, 1000)
     for path in model_candidates(model_name):
-        if path.is_file() and path.stat().st_size > minimum:
+        if path.is_file() and path.stat().st_size > minimum and model_hash_ok(path, model_name):
             return path
     return None
 
@@ -144,6 +180,10 @@ def download_model(model_name: str, progress=None) -> Path:
     if tmp.stat().st_size < MODEL_MIN_BYTES.get(model_name, 1000):
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"файл модели {model_name} слишком короткий")
+    expected = MODEL_SHA256.get(model_name)
+    if expected and file_sha256(tmp) != expected:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"контрольная сумма модели {model_name} не совпала")
     tmp.replace(dest)
     log.info("Модель %s сохранена: %s", model_name, dest)
     return dest

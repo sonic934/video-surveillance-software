@@ -28,6 +28,11 @@ from nvr.users import authenticate, load_users
 log = logging.getLogger(__name__)
 
 SESSION_TTL = 12 * 3600
+MAX_JSON_BODY = 64 * 1024
+MAX_CLIP_SECONDS = 2 * 3600
+MAX_MJPEG_STREAMS = 8
+LOGIN_WINDOW_SECONDS = 10 * 60
+LOGIN_MAX_FAILURES = 8
 
 
 def lan_ip() -> str:
@@ -89,6 +94,8 @@ class RemoteServer:
         self._thread: threading.Thread | None = None
         self._sessions: dict[str, tuple[str, str, float]] = {}
         self._lock = threading.Lock()
+        self._login_failures: dict[str, list[float]] = {}
+        self._mjpeg_streams = 0
 
     @property
     def running(self) -> bool:
@@ -113,22 +120,38 @@ class RemoteServer:
             httpd.server_close()
         self._thread = None
 
-    def login(self, pair_token: str, username: str, password: str) -> dict:
-        if not self.pair_token or not secrets.compare_digest(pair_token, self.pair_token):
-            raise PermissionError("Неверный код сопряжения")
-        users = load_users()
-        role = ROLE_ADMIN
-        name = username.strip() or "local"
-        if users:
+    def login(self, pair_token: str, username: str, password: str, client_ip: str = "") -> dict:
+        self._check_login_rate(client_ip)
+        try:
+            if not self.pair_token or len(pair_token) != len(self.pair_token) or not secrets.compare_digest(pair_token, self.pair_token):
+                raise PermissionError("Неверный код сопряжения")
+            users = load_users()
+            if not users:
+                raise PermissionError("Сначала создайте пользователя в программе")
             user = authenticate(username, password)
             if user is None:
                 raise PermissionError("Неверное имя или пароль")
-            role = user.role
-            name = user.username
-        token = secrets.token_urlsafe(24)
+            token = secrets.token_urlsafe(24)
+            with self._lock:
+                self._sessions[token] = (user.username, user.role, time.time() + SESSION_TTL)
+            return {"token": token, "username": user.username, "role": user.role}
+        except PermissionError:
+            self._note_login_failure(client_ip)
+            raise
+
+    def _check_login_rate(self, client_ip: str) -> None:
+        key = client_ip or "unknown"
+        now = time.time()
         with self._lock:
-            self._sessions[token] = (name, role, time.time() + SESSION_TTL)
-        return {"token": token, "username": name, "role": role}
+            recent = [stamp for stamp in self._login_failures.get(key, []) if now - stamp < LOGIN_WINDOW_SECONDS]
+            self._login_failures[key] = recent
+            if len(recent) >= LOGIN_MAX_FAILURES:
+                raise PermissionError("Слишком много попыток входа")
+
+    def _note_login_failure(self, client_ip: str) -> None:
+        key = client_ip or "unknown"
+        with self._lock:
+            self._login_failures.setdefault(key, []).append(time.time())
 
     def session(self, token: str) -> tuple[str, str] | None:
         with self._lock:
@@ -162,6 +185,7 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
                         str(body.get("pair_token") or ""),
                         str(body.get("username") or ""),
                         str(body.get("password") or ""),
+                        client_ip=self.client_address[0] if self.client_address else "",
                     )
                     self._json(200, result)
                     return
@@ -236,9 +260,9 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
                 self._json(404, {"error": "Нет такого запроса"})
             except PermissionError as exc:
                 self._json(403, {"error": str(exc)})
-            except Exception as exc:
+            except Exception:
                 log.exception("Ошибка сервера телефона")
-                self._json(400, {"error": str(exc)})
+                self._json(400, {"error": "Ошибка запроса"})
 
         def _role(self, parsed) -> str | None:
             header = self.headers.get("Authorization") or ""
@@ -254,6 +278,8 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
             channel = (query.get("channel") or [""])[0]
             start = datetime.fromisoformat((query.get("start") or [""])[0])
             end = datetime.fromisoformat((query.get("end") or [""])[0])
+            if end <= start or (end - start).total_seconds() > MAX_CLIP_SECONDS:
+                raise ValueError("Слишком длинный интервал")
             with tempfile.TemporaryDirectory() as tmp:
                 dest = Path(tmp) / "clip.mp4"
                 server.hub.export_clip(channel, start, end, dest)
@@ -261,6 +287,11 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
             self._bytes(200, data, "video/mp4")
 
         def _mjpeg(self, channel_key: str) -> None:
+            with server._lock:
+                if server._mjpeg_streams >= MAX_MJPEG_STREAMS:
+                    self._json(429, {"error": "Слишком много потоков"})
+                    return
+                server._mjpeg_streams += 1
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
@@ -281,6 +312,9 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
                     time.sleep(0.12)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 return
+            finally:
+                with server._lock:
+                    server._mjpeg_streams = max(0, server._mjpeg_streams - 1)
 
         def _require(self, role: str, permission: str) -> None:
             if not role_allows(role, permission):
@@ -288,6 +322,8 @@ def _handler_for(server: RemoteServer) -> type[BaseHTTPRequestHandler]:
 
         def _json_body(self) -> dict:
             length = int(self.headers.get("Content-Length") or 0)
+            if length < 0 or length > MAX_JSON_BODY:
+                raise ValueError("Слишком большой запрос")
             raw = self.rfile.read(length) if length else b"{}"
             data = json.loads(raw.decode("utf-8") or "{}")
             return data if isinstance(data, dict) else {}
